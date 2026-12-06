@@ -117,7 +117,14 @@ function createDashboard() {
           ...(showCosts ? { serviceCosts: sum(all, (t) => t.serviceCosts) } : {}),
           ...(showFuel ? { fuelCosts: sum(all, (t) => t.fuelCosts), fuelLiters: sum(all, (t) => t.fuelLiters) } : {}),
           revenue,
-          ...(thirdParty ? { supplierCosts, grossProfit: revenue - supplierCosts } : {}),
+          ...(thirdParty
+            ? {
+                supplierCosts,
+                supplierHireCosts: sum(all, (t) => t.supplierHireCosts ?? 0),
+                supplierLeaseCosts: sum(all, (t) => t.supplierLeaseCosts ?? 0),
+                grossProfit: revenue - supplierCosts
+              }
+            : {}),
           operatingCosts,
           profit,
           profitMargin: revenue ? profit / revenue : null

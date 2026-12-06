@@ -11,6 +11,8 @@ const FINANCIAL_FIELDS = new Set([
   'totalRevenue',
   'operatingCosts',
   'supplierCosts',
+  'supplierHireCosts',
+  'supplierLeaseCosts',
   'profit',
   'grossProfit',
   'netProfit',
@@ -31,6 +33,10 @@ const BOOKING_PRICING_FIELDS = new Set([
   'totalAmount',
   'depositAmount',
   'supplierRentalCost',
+  'supplierCost',
+  'supplierCostsTotal',
+  'supplierHireCostsTotal',
+  'supplierLeaseCostsTotal',
   'billableDays',
   'balance'
 ]);

@@ -4,6 +4,7 @@ const { formatPath } = require('./path');
 const { FINANCIAL_FIELDS, BOOKING_PRICING_FIELDS } = require('../rbac/financialFields');
 const { BUILT_IN_FIELDS, FIELD_SECTIONS } = require('./fields');
 const { RETURN_RECEIPT_DEFAULTS, RETURN_RECEIPT_PLACEHOLDERS, unknownPlaceholders } = require('./documents');
+const { SUPPLIER_COST_BASES } = require('../../models/tenant/enums');
 
 const CONFIG_SCHEMA_VERSION = 1;
 const RESIDENT_TYPES = ['local', 'tourist'];
@@ -104,16 +105,32 @@ const ModulesSchema = z.strictObject({
     /** Distance between routine services; drives "service due" warnings. */
     serviceIntervalKm: z.number().int().positive().default(5000),
     /**
-     * When on: vehicles can be marked OWNED or THIRD_PARTY, bookings for
-     * third-party vehicles capture a supplier rental cost, and profit breaks
-     * into gross (revenue − supplier) and net (gross − operating costs).
+     * When on: vehicles can be marked OWNED or THIRD_PARTY, third-party
+     * vehicles carry supplier cost terms (see supplierCostBases), bookings for
+     * them capture a supplier rental cost, and profit breaks into gross
+     * (revenue − supplier costs) and net (gross − operating costs).
      */
     thirdPartyVehicles: z.boolean().default(false),
+    /**
+     * Supplier cost bases staff may pick on a third-party vehicle: DAILY
+     * (× billable days per booking), MONTHLY (lease accrued over the contract
+     * period) and FIXED (flat amount per booking).
+     */
+    supplierCostBases: z.array(z.enum(SUPPLIER_COST_BASES)).min(1).default([...SUPPLIER_COST_BASES]),
+    /** Pre-selected basis on new third-party vehicles; must be one of supplierCostBases. */
+    supplierCostDefaultBasis: z.enum(SUPPLIER_COST_BASES).default('DAILY'),
     /**
      * When on (default): each vehicle must have a daily rate; bookings may
      * override it. When off: the rate is entered on each booking instead.
      */
     rateOnVehicle: z.boolean().default(true)
+  }).superRefine((vehicles, ctx) => {
+    if (new Set(vehicles.supplierCostBases).size !== vehicles.supplierCostBases.length) {
+      ctx.addIssue({ code: 'custom', path: ['supplierCostBases'], message: 'Each basis may only be listed once' });
+    }
+    if (!vehicles.supplierCostBases.includes(vehicles.supplierCostDefaultBasis)) {
+      ctx.addIssue({ code: 'custom', path: ['supplierCostDefaultBasis'], message: 'Must be one of the allowed bases' });
+    }
   }),
   renters: z.strictObject({ ...enabled }),
   rentals: z.strictObject({

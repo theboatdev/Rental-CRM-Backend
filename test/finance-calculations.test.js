@@ -6,6 +6,7 @@
  * - paid-amount guard when reducing the total
  * - ACTIVE rentals can edit billableDays
  * - third-party supplierRentalCost + vehicle gross/net profit stats
+ * - supplier cost terms (DAILY / MONTHLY / FIXED) and MONTHLY lease accrual
  * - balance / outstanding after billable changes
  *
  * Run locally (no git push):
@@ -18,7 +19,8 @@ const { createTenantRouter } = require('../src/routes/tenant');
 const { errorHandler } = require('../src/middleware/errorHandler');
 const { createPlatformService } = require('../src/platform/service');
 const { unauthenticated } = require('../src/platform/errors');
-const { todayIn, addDays } = require('../src/tenant/common');
+const { todayIn, addDays, toDate } = require('../src/tenant/common');
+const { leaseAccrual } = require('../src/tenant/metrics');
 const { startTestDb } = require('./helpers/db');
 const { createFakeClerk, orgIdFor } = require('./helpers/fakeClerk');
 
@@ -353,7 +355,8 @@ describe('third-party supplier costs and vehicle profit', () => {
     const vehicle = await addVehicle({
       dailyRate: 10000,
       depositAmount: 0,
-      ownership: 'THIRD_PARTY'
+      ownership: 'THIRD_PARTY',
+      supplierCost: { basis: 'DAILY', amount: 3000 }
     });
     assert.equal(vehicle.ownership, 'THIRD_PARTY');
 
@@ -387,7 +390,8 @@ describe('third-party supplier costs and vehicle profit', () => {
     const vehicle = await addVehicle({
       dailyRate: 10000,
       depositAmount: 0,
-      ownership: 'THIRD_PARTY'
+      ownership: 'THIRD_PARTY',
+      supplierCost: { basis: 'DAILY', amount: 3000 }
     });
     const renter = await addRenter();
     const booked = (await book(vehicle, renter, { supplierRentalCost: 12000 })).body;
@@ -408,6 +412,142 @@ describe('third-party supplier costs and vehicle profit', () => {
     assert.equal(booked.status, 201, JSON.stringify(booked.body));
     assert.equal(booked.body.supplierRentalCost, undefined);
     assert.equal(booked.body.totalAmount, 40000);
+  });
+});
+
+describe('supplier cost terms on third-party vehicles', () => {
+  const thirdParty = (supplierCost, overrides = {}) =>
+    addVehicle({ dailyRate: 10000, depositAmount: 0, ownership: 'THIRD_PARTY', supplierCost, ...overrides });
+
+  it('accrues a monthly amount by the days covered in each calendar month', () => {
+    const d = (s) => new Date(`${s}T00:00:00.000Z`);
+    assert.equal(leaseAccrual(30000, d('2026-01-15'), d('2026-01-31')), Math.round(((30000 * 17) / 31) * 100) / 100);
+    assert.equal(leaseAccrual(30000, d('2026-01-01'), d('2026-02-28')), 60000);
+    assert.equal(leaseAccrual(30000, d('2026-01-15'), d('2026-02-14')), Math.round(((30000 * 17) / 31 + 15000) * 100) / 100);
+    assert.equal(leaseAccrual(30000, d('2026-02-01'), d('2026-01-31')), 0);
+  });
+
+  it('works out DAILY supplier cost from chargeable days and follows edits until staff type an amount', async () => {
+    const vehicle = await thirdParty({ basis: 'DAILY', amount: 2500 });
+    assert.deepEqual(vehicle.supplierCost, { basis: 'DAILY', amount: 2500, startDate: null, endDate: null });
+    const renter = await addRenter();
+    const booked = await book(vehicle, renter); // 4 days
+    assert.equal(booked.status, 201, JSON.stringify(booked.body));
+    assert.equal(booked.body.supplierRentalCost, 10000);
+    assert.equal(booked.body.supplierRentalCostManual, false);
+
+    const fewer = await staff('PATCH', `/rentals/${booked.body.id}`, { billableDays: 2 });
+    assert.equal(fewer.status, 200, JSON.stringify(fewer.body));
+    assert.equal(fewer.body.supplierRentalCost, 5000);
+
+    const typed = await staff('PATCH', `/rentals/${booked.body.id}`, { supplierRentalCost: 7000 });
+    assert.equal(typed.status, 200, JSON.stringify(typed.body));
+    assert.equal(typed.body.supplierRentalCost, 7000);
+    assert.equal(typed.body.supplierRentalCostManual, true);
+
+    const kept = await staff('PATCH', `/rentals/${booked.body.id}`, { billableDays: 3 });
+    assert.equal(kept.body.supplierRentalCost, 7000);
+
+    const auto = await staff('PATCH', `/rentals/${booked.body.id}`, { supplierRentalCost: null });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.equal(auto.body.supplierRentalCost, 7500); // 3 billable days × 2500
+    assert.equal(auto.body.supplierRentalCostManual, false);
+  });
+
+  it('charges a FIXED supplier cost per booking, and a typed amount wins', async () => {
+    const vehicle = await thirdParty({ basis: 'FIXED', amount: 6000 });
+    const renter = await addRenter();
+    const fixed = await book(vehicle, renter);
+    assert.equal(fixed.body.supplierRentalCost, 6000);
+    const typed = await book(vehicle, renter, { startDate: addDays(TODAY, 10), endDate: addDays(TODAY, 11), supplierRentalCost: 4500 });
+    assert.equal(typed.status, 201, JSON.stringify(typed.body));
+    assert.equal(typed.body.supplierRentalCost, 4500);
+    assert.equal(typed.body.supplierRentalCostManual, true);
+  });
+
+  it('accrues a MONTHLY lease in vehicle and dashboard totals, not on bookings', async () => {
+    const start = addDays(TODAY, -40);
+    const vehicle = await thirdParty({ basis: 'MONTHLY', amount: 30000, startDate: start });
+    const renter = await addRenter();
+    const booked = await book(vehicle, renter, { pickup: { checkedPoints: points } });
+    assert.equal(booked.status, 201, JSON.stringify(booked.body));
+    assert.equal(booked.body.supplierRentalCost, 0);
+
+    const lease = leaseAccrual(30000, toDate(start), toDate(TODAY));
+    assert.ok(lease > 30000);
+    const dossier = await owner('GET', `/vehicles/${vehicle.id}`);
+    assert.equal(dossier.status, 200, JSON.stringify(dossier.body));
+    assert.equal(dossier.body.stats.supplierLeaseCosts, lease);
+    assert.equal(dossier.body.stats.supplierHireCosts, 0);
+    assert.equal(dossier.body.stats.supplierCosts, lease);
+    assert.equal(dossier.body.stats.revenue, 40000);
+    assert.equal(dossier.body.stats.grossProfit, 40000 - lease);
+
+    const dashboard = await owner('GET', '/dashboard?range=7d');
+    assert.equal(dashboard.status, 200, JSON.stringify(dashboard.body));
+    const row = dashboard.body.vehicles.find((v) => v.id === vehicle.id);
+    assert.equal(row.supplierLeaseCosts, leaseAccrual(30000, toDate(addDays(TODAY, -6)), toDate(TODAY)));
+    assert.ok(dashboard.body.totals.supplierLeaseCosts >= row.supplierLeaseCosts);
+    assert.equal(dashboard.body.totals.supplierCosts, dashboard.body.totals.supplierHireCosts + dashboard.body.totals.supplierLeaseCosts);
+  });
+
+  it('stops accruing a lease at its end date', async () => {
+    const start = addDays(TODAY, -20);
+    const end = addDays(TODAY, -11);
+    const vehicle = await thirdParty({ basis: 'MONTHLY', amount: 31000, startDate: start, endDate: end });
+    const dossier = await owner('GET', `/vehicles/${vehicle.id}`);
+    assert.equal(dossier.body.stats.supplierLeaseCosts, leaseAccrual(31000, toDate(start), toDate(end)));
+  });
+
+  it('validates supplier cost terms against the workspace config', async () => {
+    const missing = await owner('POST', '/vehicles', { plateNumber: `wp fin-${plates++}`, make: 'Toyota', model: 'Axio', year: 2021, dailyRate: 1, ownership: 'THIRD_PARTY' });
+    assert.equal(missing.status, 422);
+    assert.equal(missing.body.error.issues[0].path, 'supplierCost');
+
+    const noStart = await owner('POST', '/vehicles', {
+      plateNumber: `wp fin-${plates++}`, make: 'Toyota', model: 'Axio', year: 2021, dailyRate: 1, ownership: 'THIRD_PARTY',
+      supplierCost: { basis: 'MONTHLY', amount: 1000 }
+    });
+    assert.equal(noStart.status, 422);
+    assert.equal(noStart.body.error.issues[0].path, 'supplierCost.startDate');
+
+    const monthly = await thirdParty({ basis: 'MONTHLY', amount: 1000, startDate: TODAY });
+    await publish((config) => {
+      config.modules.vehicles.supplierCostBases = ['DAILY', 'FIXED'];
+      config.modules.vehicles.supplierCostDefaultBasis = 'FIXED';
+    });
+    try {
+      const refused = await owner('POST', '/vehicles', {
+        plateNumber: `wp fin-${plates++}`, make: 'Toyota', model: 'Axio', year: 2021, dailyRate: 1, ownership: 'THIRD_PARTY',
+        supplierCost: { basis: 'MONTHLY', amount: 1000, startDate: TODAY }
+      });
+      assert.equal(refused.status, 422);
+      assert.equal(refused.body.error.issues[0].path, 'supplierCost.basis');
+
+      // An existing vehicle keeps a basis that was allowed when it was set.
+      const kept = await owner('PATCH', `/vehicles/${monthly.id}`, { supplierCost: { basis: 'MONTHLY', amount: 1200, startDate: TODAY } });
+      assert.equal(kept.status, 200, JSON.stringify(kept.body));
+      assert.equal(kept.body.supplierCost.amount, 1200);
+
+      const owned = await owner('PATCH', `/vehicles/${monthly.id}`, { ownership: 'OWNED' });
+      assert.equal(owned.status, 200, JSON.stringify(owned.body));
+      assert.equal(owned.body.supplierCost, null);
+    } finally {
+      await publish((config) => {
+        config.modules.vehicles.supplierCostBases = ['DAILY', 'MONTHLY', 'FIXED'];
+        config.modules.vehicles.supplierCostDefaultBasis = 'DAILY';
+      });
+    }
+  });
+
+  it('refuses a default basis that is not allowed', async () => {
+    await assert.rejects(
+      publish((config) => {
+        config.modules.vehicles.supplierCostBases = ['DAILY'];
+        config.modules.vehicles.supplierCostDefaultBasis = 'MONTHLY';
+      }),
+      (error) => JSON.stringify(error).includes('supplierCostDefaultBasis') || /supplierCostDefaultBasis/.test(String(error?.message))
+    );
   });
 });
 
