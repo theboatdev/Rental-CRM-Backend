@@ -1,8 +1,8 @@
 const { z } = require('zod');
-const { TRANSMISSIONS, FUEL_TYPES, VEHICLE_OWNERSHIPS } = require('../models/tenant/enums');
+const { TRANSMISSIONS, FUEL_TYPES, VEHICLE_OWNERSHIPS, SUPPLIER_COST_BASES } = require('../models/tenant/enums');
 const { conflict, invalid, notFound } = require('../platform/errors');
 const { refreshVehicleUsage, refreshStorageUsage } = require('../platform/usage');
-const { parse, findOr404, can, moduleOn, activeListKey, IdSchema, DateStringSchema } = require('./common');
+const { parse, findOr404, can, moduleOn, activeListKey, IdSchema, DateStringSchema, toDate } = require('./common');
 const { presentVehicle, presentRental, presentCost, presentFuelLog } = require('./presenters');
 const { vehicleTotals, presentTotals } = require('./metrics');
 const { recordAudit } = require('./audit');
@@ -57,6 +57,8 @@ const VehicleInputSchema = (ctx) =>
     ownership: VEHICLE_FIELDS.ownership.default('OWNED'),
     // Kept only when third-party tracking and the suppliers module are both on (see applySupplierLink).
     supplierId: IdSchema.nullable().optional(),
+    // What the tenant pays the supplier; resolved by applySupplierCost.
+    supplierCost: SupplierCostInputSchema.nullable().optional(),
     thumbnail: photoInput(ctx).optional(),
     notes: VEHICLE_FIELDS.notes.default(''),
     documents: z.array(VehicleDocumentInputSchema(ctx)).max(20).default([]),
@@ -77,6 +79,7 @@ const VehicleUpdateSchema = (ctx) =>
     .strictObject({
       ...VEHICLE_FIELDS,
       supplierId: IdSchema.nullable(),
+      supplierCost: SupplierCostInputSchema.nullable(),
       thumbnail: photoInput(ctx),
       status: z.enum(['AVAILABLE', 'MAINTENANCE'])
     })
@@ -129,6 +132,70 @@ async function applySupplierLink(ctx, data, { existing } = {}) {
   return { ...data, ownership: 'THIRD_PARTY', supplierId: supplier._id };
 }
 
+const SupplierCostInputSchema = z.strictObject({
+  basis: z.enum(SUPPLIER_COST_BASES),
+  amount: z.number().min(0),
+  // MONTHLY only: the lease period. endDate absent = ongoing.
+  startDate: DateStringSchema.nullable().optional(),
+  endDate: DateStringSchema.nullable().optional()
+});
+
+/**
+ * Resolves a third-party vehicle's supplier cost terms (run after
+ * applySupplierLink, which settles `ownership`). Dropped when third-party
+ * tracking is off and cleared on OWNED vehicles. Required when a vehicle
+ * becomes THIRD_PARTY; vehicles that were already third-party before the
+ * terms existed keep working (no terms = no automatic supplier cost).
+ * The basis must be one the tenant's config allows, unless it's unchanged.
+ */
+function applySupplierCost(ctx, data, { existing } = {}) {
+  const { supplierCost, ...rest } = data;
+  const vehiclesConfig = ctx.config.modules.vehicles;
+  if (!vehiclesConfig.thirdPartyVehicles) return rest;
+
+  const ownership = data.ownership ?? existing?.ownership ?? 'OWNED';
+  if (ownership !== 'THIRD_PARTY') {
+    return existing?.supplierCost ? { ...rest, supplierCost: null } : rest;
+  }
+
+  const becomesThirdParty = !existing || (existing.ownership ?? 'OWNED') !== 'THIRD_PARTY';
+  if (supplierCost == null) {
+    if (becomesThirdParty || supplierCost === null) {
+      throw invalid('Enter what you pay the supplier for this vehicle', [{ path: 'supplierCost', message: 'Required' }]);
+    }
+    return rest;
+  }
+
+  const { basis, amount } = supplierCost;
+  const allowed = vehiclesConfig.supplierCostBases ?? SUPPLIER_COST_BASES;
+  if (!allowed.includes(basis) && existing?.supplierCost?.basis !== basis) {
+    throw invalid('That supplier cost basis is not enabled for your workspace', [{ path: 'supplierCost.basis', message: 'Not allowed' }]);
+  }
+  if (basis !== 'MONTHLY') return { ...rest, supplierCost: { basis, amount } };
+
+  if (!supplierCost.startDate) {
+    throw invalid('Enter when the supplier lease starts', [{ path: 'supplierCost.startDate', message: 'Required' }]);
+  }
+  if (supplierCost.endDate && supplierCost.endDate < supplierCost.startDate) {
+    throw invalid('The lease must end on or after it starts', [{ path: 'supplierCost.endDate', message: 'Before the start date' }]);
+  }
+  return {
+    ...rest,
+    supplierCost: {
+      basis,
+      amount,
+      startDate: toDate(supplierCost.startDate),
+      ...(supplierCost.endDate ? { endDate: toDate(supplierCost.endDate) } : {})
+    }
+  };
+}
+
+/** Audit-friendly comparison of a changed field (objects such as supplierCost compare by value). */
+const sameValue = (a, b) =>
+  a !== null && typeof a === 'object' && !(a instanceof Date)
+    ? JSON.stringify(a) === JSON.stringify(b && typeof b.toObject === 'function' ? b.toObject() : b ?? null)
+    : String(a) === String(b);
+
 /**
  * The fleet: vehicle records, their status between rentals, and each
  * vehicle's dossier (rental history, service costs, fuel).
@@ -170,7 +237,8 @@ function createVehicles({ platformDb }) {
 
     /** Refused at the plan's `limits.maxVehicles`. The deposit defaults to `rules.defaultDepositAmount`. */
     async createVehicle(ctx, input) {
-      const data = await applySupplierLink(ctx, withPhoto(ctx, parseRecord(VehicleInputSchema(ctx), input, ctx.config, 'vehicles')));
+      const linked = await applySupplierLink(ctx, withPhoto(ctx, parseRecord(VehicleInputSchema(ctx), input, ctx.config, 'vehicles')));
+      const data = applySupplierCost(ctx, linked);
       if (rateOnVehicle(ctx) && data.dailyRate == null) {
         throw invalid('Daily rate is required', [{ path: 'dailyRate', message: 'Required' }]);
       }
@@ -197,7 +265,7 @@ function createVehicles({ platformDb }) {
     async updateVehicle(ctx, vehicleId, input) {
       const vehicle = await findOr404(ctx.models.Vehicle, vehicleId, 'Vehicle');
       const { customFields, ...parsed } = withPhoto(ctx, parseRecord(VehicleUpdateSchema(ctx), input, ctx.config, 'vehicles', { update: true }));
-      const changes = await applySupplierLink(ctx, parsed, { existing: vehicle });
+      const changes = applySupplierCost(ctx, await applySupplierLink(ctx, parsed, { existing: vehicle }), { existing: vehicle });
       if (changes.status && vehicle.status === 'RENTED') throw conflict("A rented vehicle's status changes when it's returned");
       if (changes.plateNumber && changes.plateNumber !== vehicle.plateNumber && (await ctx.models.Vehicle.exists({ plateNumber: changes.plateNumber }))) {
         throw plateTaken(changes.plateNumber);
@@ -213,7 +281,7 @@ function createVehicles({ platformDb }) {
       if (photoChanged || filesChanged) await refreshStorage(ctx);
       const fields = [
         // A new photo shows as a changed `thumbnail`.
-        ...Object.keys(changes).filter((key) => key !== 'photo' && String(changes[key]) !== String(vehicle[key])),
+        ...Object.keys(changes).filter((key) => key !== 'photo' && !sameValue(changes[key], vehicle[key])),
         ...changedCustomFields(vehicle, customFields)
       ];
       if (fields.length) {

@@ -2,6 +2,7 @@ const { z } = require('zod');
 const { parse, findOr404, nextCode, can, moduleOn } = require('./common');
 const { presentSupplier, presentVehicle, presentRental } = require('./presenters');
 const { recordAudit } = require('./audit');
+const { leaseCostOf } = require('./metrics');
 const { SUPPLIER_STATUSES } = require('../models/tenant/Supplier');
 
 const SUPPLIER_FIELDS = {
@@ -72,15 +73,25 @@ function createSuppliers() {
         : null;
 
       const hireHistory = rentals && rentals.map((r) => presentRental(r, ctx));
-      const supplierCostsTotal = hireHistory
+      // Booking-based supplier hire (needs rentals:read) plus MONTHLY leases accrued to date.
+      const supplierHireCostsTotal = hireHistory
         ? hireHistory.reduce((sum, r) => sum + (r.supplierRentalCost ?? 0), 0)
         : null;
+      const supplierLeaseCostsTotal = vehicles.reduce((sum, v) => sum + leaseCostOf(ctx, v), 0);
+      const supplierCostsTotal =
+        supplierHireCostsTotal != null || supplierLeaseCostsTotal ? (supplierHireCostsTotal ?? 0) + supplierLeaseCostsTotal : null;
 
       return {
         ...presentSupplier(supplier, vehicles.length),
         vehicles: vehicles.map((v) => presentVehicle(v, ctx)),
         hireHistory,
-        ...(supplierCostsTotal != null ? { supplierCostsTotal } : {})
+        ...(supplierCostsTotal != null
+          ? {
+              supplierCostsTotal,
+              ...(supplierHireCostsTotal != null ? { supplierHireCostsTotal } : {}),
+              supplierLeaseCostsTotal
+            }
+          : {})
       };
     },
 

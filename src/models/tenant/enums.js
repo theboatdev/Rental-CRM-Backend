@@ -9,6 +9,12 @@ const TRANSMISSIONS = ['AUTOMATIC', 'MANUAL'];
 const FUEL_TYPES = ['PETROL', 'DIESEL', 'HYBRID', 'ELECTRIC'];
 /** Owned fleet vs supplier-sourced. Only used when modules.vehicles.thirdPartyVehicles is on. */
 const VEHICLE_OWNERSHIPS = ['OWNED', 'THIRD_PARTY'];
+/**
+ * How a third-party vehicle's supplier charges the tenant: per rented day
+ * (DAILY, × the booking's billable days), a monthly lease that accrues over the
+ * contract period whether rented or not (MONTHLY), or a flat amount per booking (FIXED).
+ */
+const SUPPLIER_COST_BASES = ['DAILY', 'MONTHLY', 'FIXED'];
 
 /** Overdue isn't stored: it's an ACTIVE rental past its end date. */
 const RENTAL_STATUSES = ['RESERVED', 'ACTIVE', 'COMPLETED', 'CANCELLED'];
@@ -26,6 +32,7 @@ module.exports = {
   TRANSMISSIONS,
   FUEL_TYPES,
   VEHICLE_OWNERSHIPS,
+  SUPPLIER_COST_BASES,
   RENTAL_STATUSES,
   SOURCES,
   PAYMENT_TYPES,

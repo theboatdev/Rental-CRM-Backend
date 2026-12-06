@@ -1,6 +1,6 @@
 const { Schema } = require('mongoose');
 const fileSchema = require('./file');
-const { VEHICLE_STATUSES, TRANSMISSIONS, FUEL_TYPES, VEHICLE_OWNERSHIPS } = require('./enums');
+const { VEHICLE_STATUSES, TRANSMISSIONS, FUEL_TYPES, VEHICLE_OWNERSHIPS, SUPPLIER_COST_BASES } = require('./enums');
 
 /**
  * One compliance document attached to a vehicle (e.g. insurance policy, revenue licence).
@@ -13,6 +13,21 @@ const vehicleDocumentSchema = new Schema({
   file: { type: fileSchema }, // the scan / certificate, in Cloudinary
   uploadedAt: { type: Date, default: Date.now }
 });
+
+/**
+ * What the tenant pays the supplier for a THIRD_PARTY vehicle (not what the renter pays).
+ * DAILY / FIXED pre-fill each booking's supplierRentalCost; MONTHLY accrues in the
+ * metrics over [startDate, endDate ?? today] and is not added to bookings.
+ */
+const supplierCostSchema = new Schema(
+  {
+    basis: { type: String, enum: SUPPLIER_COST_BASES, required: true },
+    amount: { type: Number, required: true, min: 0 },
+    startDate: { type: Date }, // MONTHLY: contract start (required for MONTHLY)
+    endDate: { type: Date } // MONTHLY: contract end; absent = ongoing
+  },
+  { _id: false }
+);
 
 // Amounts are in the tenant's locale.currency, distances in locale.distanceUnit.
 const vehicleSchema = new Schema(
@@ -33,6 +48,8 @@ const vehicleSchema = new Schema(
     ownership: { type: String, enum: VEHICLE_OWNERSHIPS, default: 'OWNED' },
     // Set when ownership is THIRD_PARTY and modules.suppliers is on; otherwise unset.
     supplierId: { type: Schema.Types.ObjectId, ref: 'Supplier' },
+    // Supplier cost terms; only when ownership is THIRD_PARTY and modules.vehicles.thirdPartyVehicles is on.
+    supplierCost: { type: supplierCostSchema },
     thumbnail: { type: String }, // the photo's public URL; older vehicles may have one typed in, without a `photo`
     photo: { type: fileSchema }, // the uploaded photo, public in Cloudinary under tenants/<tenantId>/vehicles/
     notes: { type: String },

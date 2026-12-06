@@ -19,7 +19,7 @@ const {
   can,
   moduleOn
 } = require('./common');
-const { presentRental, presentPayment, vehicleRef, owedOn } = require('./presenters');
+const { presentRental, presentPayment, vehicleRef, owedOn, presentSupplierCost } = require('./presenters');
 const { recordPaymentIn } = require('./payments');
 const { recordAudit } = require('./audit');
 const { parseRecord, customFieldsInput, updateWithCustomFields, changedCustomFields, customFieldFiles, discardReplacedFieldFiles } = require('./fields');
@@ -91,12 +91,33 @@ const AssignVehicleSchema = z.strictObject({
   supplierRentalCost: z.number().min(0).optional()
 });
 
-/** Supplier hire cost to persist on a rental, or undefined when the feature/vehicle doesn't apply. */
-function supplierCostFor(ctx, vehicle, supplierRentalCost) {
-  if (!ctx.config.modules.vehicles.thirdPartyVehicles) return undefined;
-  if ((vehicle.ownership ?? 'OWNED') !== 'THIRD_PARTY') return undefined;
-  return supplierRentalCost ?? 0;
+/**
+ * The supplier cost a booking would get from the vehicle's terms: DAILY ×
+ * chargeable days, FIXED as is. MONTHLY leases accrue in the metrics instead
+ * (see metrics.leaseAccrual), so they add nothing per booking. No terms → 0.
+ */
+function autoSupplierCost(vehicle, chargeDays) {
+  const terms = vehicle.supplierCost;
+  if (!terms?.basis) return 0;
+  if (terms.basis === 'DAILY') return Math.round(terms.amount * chargeDays * 100) / 100;
+  if (terms.basis === 'FIXED') return terms.amount;
+  return 0;
 }
+
+/**
+ * Supplier hire cost to persist on a rental as { cost, manual }, or undefined
+ * when the feature/vehicle doesn't apply. An amount staff typed in is kept as
+ * manual; otherwise it's worked out from the vehicle's supplier cost terms.
+ */
+function supplierCostFor(ctx, vehicle, supplierRentalCost, chargeDays) {
+  if (!ctx.config.modules.vehicles.thirdPartyVehicles) return undefined;
+  if (!vehicle || (vehicle.ownership ?? 'OWNED') !== 'THIRD_PARTY') return undefined;
+  if (supplierRentalCost != null) return { cost: supplierRentalCost, manual: true };
+  return { cost: autoSupplierCost(vehicle, chargeDays), manual: false };
+}
+
+const supplierCostFields = (supplier) =>
+  supplier ? { supplierRentalCost: supplier.cost, supplierRentalCostManual: supplier.manual } : {};
 
 /**
  * Fields a PATCH may send. Status decides which ones apply:
@@ -111,12 +132,14 @@ const RentalUpdateSchema = (ctx) =>
     // Null clears an override so the rental charges totalDays again.
     billableDays: z.number().int().min(1).nullable().optional(),
     depositAmount: z.number().min(0).optional(),
+    // Third-party vehicles only: a typed amount (kept as manual), or null to go back to the vehicle's terms.
+    supplierRentalCost: z.number().min(0).nullable().optional(),
     notes: z.string().trim().max(1000).optional(),
     customFields: customFieldsInput(ctx, 'rentals', { update: true })
   });
 
-const RESERVED_EDITABLE = new Set(['startDate', 'endDate', 'renterId', 'dailyRate', 'billableDays', 'depositAmount', 'notes', 'customFields']);
-const ACTIVE_EDITABLE = new Set(['dailyRate', 'billableDays', 'notes', 'customFields']);
+const RESERVED_EDITABLE = new Set(['startDate', 'endDate', 'renterId', 'dailyRate', 'billableDays', 'depositAmount', 'supplierRentalCost', 'notes', 'customFields']);
+const ACTIVE_EDITABLE = new Set(['dailyRate', 'billableDays', 'supplierRentalCost', 'notes', 'customFields']);
 
 const AvailabilityQuerySchema = z.strictObject({ startDate: DateStringSchema, endDate: DateStringSchema, excludeRentalId: IdSchema.optional() });
 
@@ -342,7 +365,7 @@ async function bookWithin(ctx, session, data, { source = 'COUNTER' } = {}) {
     throw invalid('Enter the daily rate for this booking', [{ path: 'dailyRate', message: 'Required' }]);
   }
   const depositAmount = data.depositAmount ?? vehicle.depositAmount;
-  const supplierRentalCost = supplierCostFor(ctx, vehicle, data.supplierRentalCost);
+  const supplier = supplierCostFor(ctx, vehicle, data.supplierRentalCost, totalDays);
   const code = await nextCode(ctx, { prefix: ctx.config.rules.codePrefixes.booking, sequence: 'booking', year: today.slice(0, 4), session });
   const [created] = await ctx.models.Rental.create(
     [
@@ -360,7 +383,7 @@ async function bookWithin(ctx, session, data, { source = 'COUNTER' } = {}) {
         dailyRate,
         totalAmount: totalDays * dailyRate,
         depositAmount,
-        ...(supplierRentalCost != null ? { supplierRentalCost } : {}),
+        ...supplierCostFields(supplier),
         paidAmount: 0,
         createdBy: ctx.actor,
         notes: data.notes ?? '',
@@ -599,15 +622,15 @@ function createRentals({ platformDb }) {
         } else if (String(rental.vehicle) !== String(vehicle._id)) {
           await assertPlateLeavesClassCapacity(ctx, vehicle, { startDate, endDate, excludeId: rental._id, session });
         }
-        const supplierRentalCost = supplierCostFor(ctx, vehicle, supplierCostInput);
+        const supplier = supplierCostFor(ctx, vehicle, supplierCostInput, rental.billableDays ?? rental.totalDays);
         const $set = {
           vehicle: vehicle._id,
           requestedMake: vehicle.make,
           requestedModel: vehicle.model
         };
         const $unset = {};
-        if (supplierRentalCost != null) $set.supplierRentalCost = supplierRentalCost;
-        else $unset.supplierRentalCost = 1;
+        if (supplier) Object.assign($set, supplierCostFields(supplier));
+        else Object.assign($unset, { supplierRentalCost: 1, supplierRentalCostManual: 1 });
         await ctx.models.Rental.updateOne(
           { _id: rental._id, status: 'RESERVED' },
           { $set, ...(Object.keys($unset).length ? { $unset } : {}) },
@@ -802,6 +825,22 @@ function createRentals({ platformDb }) {
           }
         }
 
+        // Supplier cost (third-party vehicles): a typed amount, null = back to the vehicle's terms, or an
+        // automatic amount following changed dates / chargeable days. Typed amounts (and bookings made
+        // before automatic amounts existed, which have no flag) are left alone otherwise.
+        const supplierTouched = parsed.supplierRentalCost !== undefined;
+        const followsDays = (datesChanged || billableTouched) && rental.supplierRentalCostManual === false;
+        if (rental.vehicle && (supplierTouched || followsDays)) {
+          const vehicle = await ctx.models.Vehicle.findById(rental.vehicle).session(session).lean();
+          const supplier = supplierCostFor(ctx, vehicle, supplierTouched ? parsed.supplierRentalCost : undefined, chargedDays);
+          if (supplier) {
+            if (supplier.cost !== rental.supplierRentalCost) {
+              summaryBits.push(`supplierRentalCost ${rental.supplierRentalCost ?? 0} → ${supplier.cost}${supplier.manual ? '' : ' (auto)'}`);
+            }
+            Object.assign($set, supplierCostFields(supplier));
+          }
+        }
+
         if (parsed.notes !== undefined && parsed.notes !== (rental.notes ?? '')) {
           $set.notes = parsed.notes;
           summaryBits.push('notes');
@@ -906,6 +945,10 @@ function createRentals({ platformDb }) {
           return {
             vehicle: vehicleRef(vehicle),
             ownership: vehicle.ownership ?? 'OWNED',
+            // Lets the booking form pre-fill the supplier cost; stripped with booking pricing.
+            ...(ctx.config.modules.vehicles.thirdPartyVehicles && vehicle.ownership === 'THIRD_PARTY'
+              ? { supplierCost: presentSupplierCost(vehicle.supplierCost) }
+              : {}),
             dailyRate: vehicle.dailyRate ?? null,
             depositAmount: vehicle.depositAmount,
             available: !reason,

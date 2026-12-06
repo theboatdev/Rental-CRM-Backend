@@ -27,6 +27,17 @@ const presentVehicleDocument = (d, ctx) => ({
   uploadedAt: iso(d.uploadedAt)
 });
 
+/** A third-party vehicle's supplier cost terms, or null. Stripped like booking pricing (see financialFields). */
+const presentSupplierCost = (c) =>
+  c && c.basis
+    ? {
+        basis: c.basis,
+        amount: c.amount,
+        startDate: c.startDate ? dateString(c.startDate) : null,
+        endDate: c.endDate ? dateString(c.endDate) : null
+      }
+    : null;
+
 const presentVehicle = (v, ctx) => ({
   id: String(v._id),
   plateNumber: v.plateNumber,
@@ -42,6 +53,7 @@ const presentVehicle = (v, ctx) => ({
   status: v.status,
   ownership: v.ownership ?? 'OWNED',
   supplierId: v.supplierId ? String(v.supplierId) : null,
+  supplierCost: presentSupplierCost(v.supplierCost),
   thumbnail: v.thumbnail ?? null,
   notes: v.notes ?? '',
   customFields: presentCustomFields(ctx, v.customFields, 'vehicles:read'),
@@ -159,7 +171,9 @@ function presentRental(r, ctx) {
     dailyRate: r.dailyRate,
     totalAmount: r.totalAmount,
     depositAmount: r.depositAmount,
-    ...(r.supplierRentalCost != null ? { supplierRentalCost: r.supplierRentalCost } : {}),
+    ...(r.supplierRentalCost != null
+      ? { supplierRentalCost: r.supplierRentalCost, supplierRentalCostManual: r.supplierRentalCostManual !== false }
+      : {}),
     paidAmount: r.paidAmount ?? 0,
     // What the renter still owes, counting the deposit until it's refunded.
     balance: owedOn(r),
@@ -234,6 +248,7 @@ module.exports = {
   renterRef,
   presentVehicle,
   presentVehicleDocument,
+  presentSupplierCost,
   presentSupplier,
   presentRenter,
   presentDocument,
