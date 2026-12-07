@@ -8,6 +8,8 @@ const { SUPPLIER_COST_BASES } = require('../../models/tenant/enums');
 
 const CONFIG_SCHEMA_VERSION = 1;
 const RESIDENT_TYPES = ['local', 'tourist'];
+/** Filters the tenant app's fleet tab can offer, in their default order. */
+const VEHICLE_FILTERS = ['status', 'transmission', 'fuelType', 'ownership', 'make', 'documentAlerts'];
 
 // ---------------------------------------------------------------------------
 // Primitive validators
@@ -123,8 +125,22 @@ const ModulesSchema = z.strictObject({
      * When on (default): each vehicle must have a daily rate; bookings may
      * override it. When off: the rate is entered on each booking instead.
      */
-    rateOnVehicle: z.boolean().default(true)
+    rateOnVehicle: z.boolean().default(true),
+    /**
+     * The fleet tab's filters (the search bar is always there). `builtIn`
+     * lists the platform's filters to show, in order; `customFields` lists
+     * vehicle custom fields of type select or boolean to filter by.
+     */
+    filters: z
+      .strictObject({
+        builtIn: z.array(z.enum(VEHICLE_FILTERS)).default([...VEHICLE_FILTERS]),
+        customFields: z.array(z.string()).max(20).default([])
+      })
+      .prefault({})
   }).superRefine((vehicles, ctx) => {
+    if (new Set(vehicles.filters.builtIn).size !== vehicles.filters.builtIn.length) {
+      ctx.addIssue({ code: 'custom', path: ['filters', 'builtIn'], message: 'Each filter may only be listed once' });
+    }
     if (new Set(vehicles.supplierCostBases).size !== vehicles.supplierCostBases.length) {
       ctx.addIssue({ code: 'custom', path: ['supplierCostBases'], message: 'Each basis may only be listed once' });
     }
@@ -424,6 +440,19 @@ const TenantConfigSchema = z
       }
     });
 
+    const vehicleFields = new Map(config.fields.vehicles.custom.map((field) => [field.key, field]));
+    const filterKeys = new Set();
+    config.modules.vehicles.filters.customFields.forEach((key, index) => {
+      const path = ['modules', 'vehicles', 'filters', 'customFields', index];
+      const field = vehicleFields.get(key);
+      if (filterKeys.has(key)) ctx.addIssue({ code: 'custom', message: `"${key}" appears more than once`, path });
+      else if (!field) ctx.addIssue({ code: 'custom', message: `"${key}" is not a custom field in fields.vehicles`, path });
+      else if (field.type !== 'select' && field.type !== 'boolean') {
+        ctx.addIssue({ code: 'custom', message: `"${field.label}" can't be a filter: only choice-list and yes/no fields can`, path });
+      }
+      filterKeys.add(key);
+    });
+
     if (config.locale.secondaryCurrency === config.locale.currency) {
       ctx.addIssue({
         code: 'custom',
@@ -465,6 +494,7 @@ function getTenantConfigJsonSchema() {
 module.exports = {
   CONFIG_SCHEMA_VERSION,
   RESIDENT_TYPES,
+  VEHICLE_FILTERS,
   LIST_KEY_PATTERN,
   CUSTOM_FIELD_TYPES,
   CUSTOM_FIELD_KEY_PATTERN,
