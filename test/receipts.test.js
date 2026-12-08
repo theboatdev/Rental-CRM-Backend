@@ -180,6 +180,17 @@ describe('the return receipt PDF', () => {
     }
   });
 
+  it('lists extra days as their own charges, with the rental row showing only the booked days', async () => {
+    const cfg = config();
+    const receipt = sampleReceipt(cfg); // booked 5 days, returned a day late at a higher rate
+    const [late] = receipt.extraPeriods;
+    const text = textOf(await render(cfg, receipt));
+    for (const expected of ['Late return:', '(+1 extra)', 'Paid in full']) assert.ok(text.includes(expected), `Missing "${expected}"`);
+    const money = (amount) => new Intl.NumberFormat(cfg.locale.dateLocale, { style: 'currency', currency: cfg.locale.currency, currencyDisplay: 'code', maximumFractionDigits: 0 }).format(amount);
+    assert.ok(text.includes(pdfText(money(receipt.totalAmount - late.extraCharge))), 'rental row shows the booked amount');
+    assert.ok(text.includes(pdfText(money(late.extraCharge))), 'late row shows its charge');
+  });
+
   it('leaves out the parts the config turns off, and uses its texts', async () => {
     const cfg = config();
     Object.assign(cfg.documents.returnReceipt, {

@@ -1056,3 +1056,196 @@ describe('editing bookings', () => {
     assert.match(cancelled.body.error.message, /cancelled/);
   });
 });
+
+describe('extra days: extensions and late returns', () => {
+  let codes = 0;
+  /** An active rental that was due back `daysAgo` days ago: 4 booked days at 1,000. */
+  async function overdueRental(daysAgo, overrides = {}) {
+    const vehicle = await addVehicle(overrides.vehicle);
+    const renter = await addRenter();
+    const { Rental, Vehicle } = modelsA();
+    const rental = await Rental.create({
+      code: `RNT-LATE-${String(++codes).padStart(4, '0')}`,
+      renter: renter.id,
+      vehicle: vehicle.id,
+      status: 'ACTIVE',
+      startDate: toDate(addDays(TODAY, -daysAgo - 3)),
+      endDate: toDate(addDays(TODAY, -daysAgo)),
+      totalDays: 4,
+      dailyRate: 1000,
+      totalAmount: 4000,
+      depositAmount: 0,
+      startMileage: 50000,
+      ...overrides.rental
+    });
+    await Vehicle.updateOne({ _id: vehicle.id }, { $set: { status: 'RENTED' } });
+    return { id: String(rental._id), vehicle, renter };
+  }
+  const returnIt = (id, extra = {}) => staff('POST', `/rentals/${id}/return`, { odometer: 50500, checkedPoints: points, ...extra });
+
+  it('charges every late day at the booking rate when the return says nothing', async () => {
+    const rental = await overdueRental(3, { rental: { paidAmount: 4000, fullPayment: { at: new Date(), by: { id: 'user_staff', name: 'staff' } } } });
+    const { status, body } = await returnIt(rental.id);
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.deepEqual(
+      body.extraPeriods.map(({ kind, from, to, days, dailyRate, extraCharge }) => ({ kind, from, to, days, dailyRate, extraCharge })),
+      [{ kind: 'LATE_RETURN', from: addDays(TODAY, -2), to: TODAY, days: 3, dailyRate: 1000, extraCharge: 3000 }]
+    );
+    assert.equal(body.extraDays, 3);
+    assert.equal(body.totalAmount, 7000);
+    assert.equal(body.balance, 3000);
+    assert.equal(body.fullPayment, null); // no longer paid in full
+    assert.deepEqual(body.extraPeriods[0].by, { id: 'user_staff', name: 'staff' });
+  });
+
+  it('takes the days and rate staff choose, and 0 days waives them', async () => {
+    const custom = await overdueRental(3);
+    const charged = (await returnIt(custom.id, { lateReturn: { days: 2, dailyRate: 1500 } })).body;
+    assert.equal(charged.extraPeriods[0].days, 2);
+    assert.equal(charged.extraPeriods[0].to, addDays(TODAY, -1));
+    assert.equal(charged.totalAmount, 7000);
+
+    const waived = await overdueRental(3);
+    const body = (await returnIt(waived.id, { lateReturn: { days: 0 } })).body;
+    assert.deepEqual(body.extraPeriods, []);
+    assert.equal(body.totalAmount, 4000);
+  });
+
+  it('adds nothing to an on-time return', async () => {
+    const vehicle = await addVehicle();
+    const renter = await addRenter();
+    const rental = (await book(vehicle, renter, { pickup: { checkedPoints: points } })).body;
+    const body = (await returnIt(rental.id, { lateReturn: { days: 5, dailyRate: 9999 } })).body;
+    assert.deepEqual(body.extraPeriods, []);
+    assert.equal(body.totalAmount, rental.totalAmount);
+  });
+
+  it('extends an active rental if the vehicle is free, at the rate given', async () => {
+    const vehicle = await addVehicle(); // 10,000 a day
+    const renter = await addRenter();
+    const rental = (await book(vehicle, renter, { pickup: { checkedPoints: points } })).body; // today to +3: 40,000
+    const next = (await book(vehicle, renter, { startDate: addDays(TODAY, 7), endDate: addDays(TODAY, 8) })).body;
+
+    const { status, body } = await staff('POST', `/rentals/${rental.id}/extend`, { endDate: addDays(TODAY, 5), dailyRate: 12000 });
+    assert.equal(status, 200, JSON.stringify(body));
+    assert.equal(body.endDate, addDays(TODAY, 5));
+    assert.equal(body.totalDays, 4); // the booked days
+    assert.deepEqual(
+      body.extraPeriods.map(({ kind, from, to, days, extraCharge }) => ({ kind, from, to, days, extraCharge })),
+      [{ kind: 'EXTENSION', from: addDays(TODAY, 4), to: addDays(TODAY, 5), days: 2, extraCharge: 24000 }]
+    );
+    assert.equal(body.totalAmount, 64000);
+
+    const clash = await staff('POST', `/rentals/${rental.id}/extend`, { endDate: addDays(TODAY, 7) });
+    assert.equal(clash.status, 409);
+    assert.match(clash.body.error.message, new RegExp(next.code));
+    assert.equal((await staff('POST', `/rentals/${rental.id}/extend`, { endDate: addDays(TODAY, 5) })).status, 422);
+    assert.equal((await staff('POST', `/rentals/${next.id}/extend`, { endDate: addDays(TODAY, 9) })).status, 409);
+
+    // Changing the booking's rate keeps the extension's own rate.
+    const repriced = (await staff('PATCH', `/rentals/${rental.id}`, { dailyRate: 11000 })).body;
+    assert.equal(repriced.totalAmount, 4 * 11000 + 24000);
+  });
+
+  it('keeps an extension and a late return, each at its own rate', async () => {
+    const rental = await overdueRental(3);
+    const extended = (await staff('POST', `/rentals/${rental.id}/extend`, { endDate: addDays(TODAY, -1), dailyRate: 1200 })).body;
+    assert.equal(extended.overdue, true); // still due before today
+    const body = (await returnIt(rental.id)).body;
+    assert.deepEqual(
+      body.extraPeriods.map(({ kind, days, dailyRate }) => ({ kind, days, dailyRate })),
+      [
+        { kind: 'EXTENSION', days: 2, dailyRate: 1200 },
+        { kind: 'LATE_RETURN', days: 1, dailyRate: 1000 }
+      ]
+    );
+    assert.equal(body.totalAmount, 4000 + 2400 + 1000);
+  });
+
+  it('counts the extra days in an automatic supplier cost', async () => {
+    await publish(tenantA, (config) => {
+      config.modules.vehicles.thirdPartyVehicles = true;
+    });
+    try {
+      const rental = await overdueRental(2, {
+        vehicle: { ownership: 'THIRD_PARTY', supplierCost: { basis: 'DAILY', amount: 300 } },
+        rental: { supplierRentalCost: 1200, supplierRentalCostManual: false }
+      });
+      const body = (await returnIt(rental.id)).body;
+      assert.equal(body.supplierRentalCost, 6 * 300);
+    } finally {
+      await publish(tenantA, (config) => {
+        config.modules.vehicles.thirdPartyVehicles = false;
+      });
+    }
+  });
+});
+
+describe('extra days with daily-rate-plus-late-fee pricing', () => {
+  let codes = 0;
+  async function overdueRental(daysAgo) {
+    const vehicle = await addVehicle();
+    const renter = await addRenter();
+    const { Rental, Vehicle } = modelsA();
+    const rental = await Rental.create({
+      code: `RNT-FEE-${String(++codes).padStart(4, '0')}`,
+      renter: renter.id,
+      vehicle: vehicle.id,
+      status: 'ACTIVE',
+      startDate: toDate(addDays(TODAY, -daysAgo - 3)),
+      endDate: toDate(addDays(TODAY, -daysAgo)),
+      totalDays: 4,
+      dailyRate: 1000,
+      totalAmount: 4000,
+      depositAmount: 0,
+      startMileage: 50000
+    });
+    await Vehicle.updateOne({ _id: vehicle.id }, { $set: { status: 'RENTED' } });
+    return String(rental._id);
+  }
+  const returnIt = (id, extra = {}) => staff('POST', `/rentals/${id}/return`, { odometer: 50500, checkedPoints: points, ...extra });
+
+  before(() =>
+    publish(tenantA, (config) => {
+      config.modules.rentals.extraDaysPricing = 'dailyRatePlusLateFee';
+      config.modules.rentals.defaultLateFee = 2500;
+    })
+  );
+  after(() =>
+    publish(tenantA, (config) => {
+      config.modules.rentals.extraDaysPricing = 'customRate';
+      config.modules.rentals.defaultLateFee = 0;
+    })
+  );
+
+  it('charges late days at the daily rate plus the default late fee', async () => {
+    const body = (await returnIt(await overdueRental(3))).body;
+    const [late] = body.extraPeriods;
+    assert.deepEqual({ days: late.days, dailyRate: late.dailyRate, extraCharge: late.extraCharge, lateFee: late.lateFee }, { days: 3, dailyRate: 1000, extraCharge: 3000, lateFee: 2500 });
+    assert.equal(body.totalAmount, 4000 + 3000 + 2500);
+  });
+
+  it('takes the fee staff enter, ignores a custom rate, and keeps a fee when the days are waived', async () => {
+    const charged = (await returnIt(await overdueRental(3), { lateReturn: { days: 3, dailyRate: 9999, lateFee: 500 } })).body;
+    assert.equal(charged.extraPeriods[0].dailyRate, 1000);
+    assert.equal(charged.totalAmount, 4000 + 3000 + 500);
+
+    const feeOnly = (await returnIt(await overdueRental(2), { lateReturn: { days: 0, lateFee: 1500 } })).body;
+    assert.deepEqual({ days: feeOnly.extraPeriods[0].days, lateFee: feeOnly.extraPeriods[0].lateFee }, { days: 0, lateFee: 1500 });
+    assert.equal(feeOnly.totalAmount, 5500);
+
+    const nothing = (await returnIt(await overdueRental(2), { lateReturn: { days: 0, lateFee: 0 } })).body;
+    assert.deepEqual(nothing.extraPeriods, []);
+    assert.equal(nothing.totalAmount, 4000);
+  });
+
+  it('extends at the daily rate, whatever rate is sent', async () => {
+    const vehicle = await addVehicle(); // 10,000 a day
+    const renter = await addRenter();
+    const rental = (await book(vehicle, renter, { pickup: { checkedPoints: points } })).body;
+    const body = (await staff('POST', `/rentals/${rental.id}/extend`, { endDate: addDays(TODAY, 4), dailyRate: 15000 })).body;
+    assert.equal(body.extraPeriods[0].dailyRate, 10000);
+    assert.equal(body.extraPeriods[0].lateFee, 0);
+    assert.equal(body.totalAmount, 50000);
+  });
+});

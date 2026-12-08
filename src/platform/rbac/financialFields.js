@@ -38,6 +38,8 @@ const BOOKING_PRICING_FIELDS = new Set([
   'supplierHireCostsTotal',
   'supplierLeaseCostsTotal',
   'billableDays',
+  'extraCharge',
+  'lateFee',
   'balance'
 ]);
 

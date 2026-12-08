@@ -21,6 +21,13 @@ const daysBetween = (start, end) => Math.round((toDate(end) - toDate(start)) / D
 /** Inclusive rental length: pickup and return days both count (25→29 = 5). */
 const rentalDays = (start, end) => daysBetween(start, end) + 1;
 
+/** Money rounded to cents. */
+const roundMoney = (amount) => Math.round(amount * 100) / 100;
+/** Days a rental gained after booking (extensions and late returns). */
+const extraDaysOf = (rental) => (rental.extraPeriods ?? []).reduce((sum, period) => sum + period.days, 0);
+/** What those extra days cost, with any late fees. Part of the rental's totalAmount. */
+const extraChargeOf = (rental) => roundMoney((rental.extraPeriods ?? []).reduce((sum, period) => sum + period.extraCharge + (period.lateFee ?? 0), 0));
+
 /** Today's date in a timezone, as YYYY-MM-DD. */
 const todayIn = (timeZone, now = new Date()) =>
   new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
@@ -82,6 +89,9 @@ module.exports = {
   addDays,
   daysBetween,
   rentalDays,
+  roundMoney,
+  extraDaysOf,
+  extraChargeOf,
   todayIn,
   DateStringSchema,
   IdSchema,

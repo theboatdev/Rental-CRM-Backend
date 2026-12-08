@@ -76,6 +76,8 @@ function registerOperationRoutes(router, { platformDb, digests, loadLogo }) {
   router.patch('/rentals/:id', guard('rentals', 'rentals:create'), handle((req) => rentals.updateRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/assign-vehicle', guard('rentals', 'rentals:create'), handle((req) => rentals.assignVehicle(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/check-in', guard('rentals', 'rentals:checkin'), handle((req) => rentals.checkIn(contextOf(req), req.params.id, req.body)));
+  // Extends an active rental to a later return date; the added days are charged at their own rate.
+  router.post('/rentals/:id/extend', guard('rentals', 'rentals:create'), handle((req) => rentals.extendRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/return', guard('rentals', 'rentals:return'), handle((req) => rentals.returnRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/cancel', guard('rentals', 'rentals:cancel'), handle((req) => rentals.cancel(contextOf(req), req.params.id)));
   // Confirms the full amount was paid after the hand-over (at the hand-over, check-in takes confirmFullPayment).

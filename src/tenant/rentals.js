@@ -13,6 +13,9 @@ const {
   addDays,
   daysBetween,
   rentalDays,
+  roundMoney,
+  extraDaysOf,
+  extraChargeOf,
   DateStringSchema,
   IdSchema,
   activeListKey,
@@ -50,7 +53,28 @@ const InspectionSchema = (ctx) =>
 /** A hand-over: the pickup inspection, and whether staff confirm the renter has paid the full amount. */
 const CheckInSchema = (ctx) => InspectionSchema(ctx).extend({ confirmFullPayment: z.boolean().default(false) });
 
-const ReturnSchema = (ctx) => z.strictObject({ ...InspectionSchema(ctx).shape, odometer: z.number().int().min(0) });
+const ReturnSchema = (ctx) =>
+  z.strictObject({
+    ...InspectionSchema(ctx).shape,
+    odometer: z.number().int().min(0),
+    // Returned after endDate: the extra days to charge (0 waives them) and their rate.
+    // Left out, a late return is charged every late day at the booking's rate.
+    lateReturn: z
+      .strictObject({
+        days: z.number().int().min(0).max(366),
+        // customRate pricing only; dailyRatePlusLateFee always uses the booking's rate.
+        dailyRate: z.number().positive().optional(),
+        // dailyRatePlusLateFee pricing only: a one-off fee (0 = none). Left out, modules.rentals.defaultLateFee.
+        lateFee: z.number().min(0).optional()
+      })
+      .optional()
+  });
+
+const ExtendSchema = z.strictObject({
+  endDate: DateStringSchema,
+  // The rate for the added days; left out, the booking's daily rate.
+  dailyRate: z.number().positive().optional()
+});
 
 const MakeModelSchema = z.string().trim().min(1).max(80);
 
@@ -118,6 +142,48 @@ function supplierCostFor(ctx, vehicle, supplierRentalCost, chargeDays) {
 
 const supplierCostFields = (supplier) =>
   supplier ? { supplierRentalCost: supplier.cost, supplierRentalCostManual: supplier.manual } : {};
+
+/**
+ * Extra days after `due` (the current return date): `days` days from the
+ * day after it, at `dailyRate`, plus an optional one-off `lateFee`. A
+ * fee-only late return has 0 days, dated the day after `due`.
+ */
+function extraPeriod(ctx, kind, due, days, dailyRate, lateFee = 0) {
+  return {
+    kind,
+    from: toDate(addDays(due, 1)),
+    to: toDate(addDays(due, Math.max(days, 1))),
+    days,
+    dailyRate,
+    extraCharge: roundMoney(days * dailyRate),
+    ...(lateFee > 0 ? { lateFee: roundMoney(lateFee) } : {}),
+    at: new Date(),
+    by: ctx.actor
+  };
+}
+
+/** Whether this tenant charges extra days at the daily rate with a late fee, rather than at a rate staff choose. */
+const usesLateFee = (ctx) => ctx.config.modules.rentals.extraDaysPricing === 'dailyRatePlusLateFee';
+
+/**
+ * The money fields of a rental once `periods` are its extra periods: the
+ * total (booked chargeable days × rate + the extra charges), and an automatic
+ * supplier cost following the extra days. Clears a full-payment confirmation
+ * the new total leaves unpaid.
+ */
+async function moneyWithExtras(ctx, rental, periods, session) {
+  const withExtras = { ...rental, extraPeriods: periods };
+  const chargedDays = rental.billableDays ?? rental.totalDays;
+  const totalAmount = roundMoney(chargedDays * rental.dailyRate + extraChargeOf(withExtras));
+  const $set = { extraPeriods: periods, totalAmount };
+  const $unset = {};
+  if (rental.vehicle && rental.supplierRentalCostManual === false) {
+    const vehicle = await ctx.models.Vehicle.findById(rental.vehicle).session(session).lean();
+    Object.assign($set, supplierCostFields(supplierCostFor(ctx, vehicle, undefined, chargedDays + extraDaysOf(withExtras))));
+  }
+  if (rental.fullPayment?.at && owedOn({ ...rental, totalAmount }) > 0) $unset.fullPayment = '';
+  return { $set, $unset };
+}
 
 /**
  * Fields a PATCH may send. Status decides which ones apply:
@@ -773,7 +839,8 @@ function createRentals({ platformDb }) {
         const moneyTouched =
           parsed.dailyRate !== undefined || parsed.depositAmount !== undefined || datesChanged || billableTouched;
         if (moneyTouched) {
-          const totalAmount = chargedDays * dailyRate;
+          // Extra periods keep their own rates.
+          const totalAmount = roundMoney(chargedDays * dailyRate + extraChargeOf(rental));
           if (totalAmount + depositAmount < (rental.paidAmount ?? 0)) {
             throw invalid(
               `The new total is below what was already paid (${rental.paidAmount}). Record a refund first.`,
@@ -832,7 +899,7 @@ function createRentals({ platformDb }) {
         const followsDays = (datesChanged || billableTouched) && rental.supplierRentalCostManual === false;
         if (rental.vehicle && (supplierTouched || followsDays)) {
           const vehicle = await ctx.models.Vehicle.findById(rental.vehicle).session(session).lean();
-          const supplier = supplierCostFor(ctx, vehicle, supplierTouched ? parsed.supplierRentalCost : undefined, chargedDays);
+          const supplier = supplierCostFor(ctx, vehicle, supplierTouched ? parsed.supplierRentalCost : undefined, chargedDays + extraDaysOf(rental));
           if (supplier) {
             if (supplier.cost !== rental.supplierRentalCost) {
               summaryBits.push(`supplierRentalCost ${rental.supplierRentalCost ?? 0} → ${supplier.cost}${supplier.manual ? '' : ' (auto)'}`);
@@ -886,20 +953,74 @@ function createRentals({ platformDb }) {
         }
         const dropInspection = inspectionOf(ctx, data, { required: ctx.config.modules.rentals.requireDropInspection, odometer: data.odometer });
         photos = hasPhotos(dropInspection);
-        await ctx.models.Rental.updateOne(
-          { _id: rental._id, status: 'ACTIVE' },
-          { $set: { status: 'COMPLETED', endMileage: data.odometer, actualReturnDate: new Date(), dropInspection } },
-          { session }
-        );
+
+        // Back after the return date: charge the late days, as staff decided (or all of them at the booking's rate).
+        const due = dateString(rental.endDate);
+        const daysLate = Math.max(0, daysBetween(due, todayIn(ctx.timezone)));
+        const update = { $set: { status: 'COMPLETED', endMileage: data.odometer, actualReturnDate: new Date(), dropInspection }, $unset: {} };
+        let lateNote = '';
+        if (daysLate > 0) {
+          const days = data.lateReturn?.days ?? daysLate;
+          const lateFeeMode = usesLateFee(ctx);
+          const dailyRate = lateFeeMode ? rental.dailyRate : (data.lateReturn?.dailyRate ?? rental.dailyRate);
+          const lateFee = lateFeeMode ? (data.lateReturn?.lateFee ?? ctx.config.modules.rentals.defaultLateFee ?? 0) : 0;
+          if (days > 0 || lateFee > 0) {
+            const late = extraPeriod(ctx, 'LATE_RETURN', due, days, dailyRate, lateFee);
+            const money = await moneyWithExtras(ctx, rental, [...(rental.extraPeriods ?? []), late], session);
+            Object.assign(update.$set, money.$set);
+            Object.assign(update.$unset, money.$unset);
+            lateNote = `; ${daysLate} days late, charged ${days} extra days × ${dailyRate} = ${late.extraCharge}${lateFee > 0 ? ` and a late fee of ${late.lateFee}` : ''}`;
+          } else {
+            lateNote = `; ${daysLate} days late, extra days waived`;
+          }
+        }
+        if (Object.keys(update.$unset).length === 0) delete update.$unset;
+        await ctx.models.Rental.updateOne({ _id: rental._id, status: 'ACTIVE' }, update, { session });
         await ctx.models.Vehicle.updateOne(
           { _id: rental.vehicle, status: 'RENTED' },
           { $set: { status: 'AVAILABLE' }, $max: { mileage: data.odometer } },
           { session }
         );
-        summary = `Returned ${rental.code} at ${data.odometer} (${data.odometer - (rental.startMileage ?? 0)} driven)`;
+        summary = `Returned ${rental.code} at ${data.odometer} (${data.odometer - (rental.startMileage ?? 0)} driven)${lateNote}`;
       });
       if (photos) await refreshStorage(ctx);
       await recordAudit(ctx, { action: 'rental.returned', entityType: 'rental', entityId: rentalId, summary });
+      return getRental(ctx, rentalId);
+    },
+
+    /**
+     * Extends an active rental to a later return date. The added days are
+     * charged at `dailyRate` (the booking's by default), and the vehicle must
+     * be free for them.
+     */
+    async extendRental(ctx, rentalId, input) {
+      const data = parse(ExtendSchema, input);
+      let summary;
+      await inTransaction(ctx, async (session) => {
+        const rental = await findOr404(ctx.models.Rental, rentalId, 'Rental', { session });
+        if (rental.status !== 'ACTIVE') throw conflict(`Only an active rental can be extended; ${rental.code} is ${rental.status.toLowerCase()}`);
+        const due = dateString(rental.endDate);
+        const days = daysBetween(due, data.endDate);
+        if (days < 1) {
+          throw invalid(`The new return date must be after the current one (${due})`, [{ path: 'endDate', message: `After ${due}` }]);
+        }
+        await lock(ctx, `vehicle:${rental.vehicle}`, session);
+        const from = addDays(due, 1);
+        const overlap = await findOverlap(ctx, { vehicleId: rental.vehicle, startDate: from, endDate: data.endDate, excludeId: rental._id, session });
+        if (overlap) throw conflict(`Can't extend to ${data.endDate}: the vehicle is booked for ${describeBooking(overlap, todayIn(ctx.timezone))}`);
+        const vehicle = await ctx.models.Vehicle.findById(rental.vehicle).session(session).lean();
+        if (vehicle) await assertPlateLeavesClassCapacity(ctx, vehicle, { startDate: from, endDate: data.endDate, excludeId: rental._id, session });
+
+        // With late-fee pricing, extensions are always at the booking's rate.
+        const dailyRate = usesLateFee(ctx) ? rental.dailyRate : (data.dailyRate ?? rental.dailyRate);
+        const extension = extraPeriod(ctx, 'EXTENSION', due, days, dailyRate);
+        const money = await moneyWithExtras(ctx, rental, [...(rental.extraPeriods ?? []), extension], session);
+        const update = { $set: { ...money.$set, endDate: toDate(data.endDate) } };
+        if (Object.keys(money.$unset).length) update.$unset = money.$unset;
+        await ctx.models.Rental.updateOne({ _id: rental._id, status: 'ACTIVE' }, update, { session });
+        summary = `Extended ${rental.code} to ${data.endDate}: ${days} extra days × ${dailyRate} = ${extension.extraCharge}`;
+      });
+      await recordAudit(ctx, { action: 'rental.extended', entityType: 'rental', entityId: rentalId, summary });
       return getRental(ctx, rentalId);
     },
 

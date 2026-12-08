@@ -1,4 +1,4 @@
-const { iso, dateString, todayIn } = require('./common');
+const { iso, dateString, todayIn, extraDaysOf } = require('./common');
 const { fileView, isStoredFile } = require('./files');
 
 /**
@@ -165,7 +165,22 @@ function presentRental(r, ctx) {
     startDate: dateString(r.startDate),
     endDate,
     actualReturnDate: iso(r.actualReturnDate),
+    // The tenant's calendar day of the return, to compare with endDate.
+    actualReturnDay: r.actualReturnDate ? todayIn(ctx.timezone, new Date(r.actualReturnDate)) : null,
+    // The booked days; extensions and late returns are in extraPeriods.
     totalDays: r.totalDays,
+    extraDays: extraDaysOf(r),
+    extraPeriods: (r.extraPeriods ?? []).map((p) => ({
+      kind: p.kind,
+      from: dateString(p.from),
+      to: dateString(p.to),
+      days: p.days,
+      dailyRate: p.dailyRate,
+      extraCharge: p.extraCharge,
+      lateFee: p.lateFee ?? 0,
+      at: iso(p.at),
+      by: p.by ?? null
+    })),
     // Null = charge totalDays. When set, totalAmount = billableDays × dailyRate.
     billableDays: r.billableDays ?? null,
     dailyRate: r.dailyRate,

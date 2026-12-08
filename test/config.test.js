@@ -298,3 +298,20 @@ describe('fleet filters', () => {
     ]);
   });
 });
+
+describe('extra days pricing', () => {
+  it('charges extra days at a custom rate by default, and accepts the late-fee way', () => {
+    const config = sriLanka();
+    delete config.modules.rentals.extraDaysPricing;
+    const { data } = parseTenantConfig(config);
+    assert.equal(data.modules.rentals.extraDaysPricing, 'customRate');
+    assert.equal(data.modules.rentals.defaultLateFee, 0);
+
+    config.modules.rentals.extraDaysPricing = 'dailyRatePlusLateFee';
+    config.modules.rentals.defaultLateFee = 2500;
+    assert.equal(parseTenantConfig(config).success, true);
+    config.modules.rentals.extraDaysPricing = 'perHour';
+    config.modules.rentals.defaultLateFee = -1;
+    assert.deepEqual(paths(config).sort(), ['modules.rentals.defaultLateFee', 'modules.rentals.extraDaysPricing']);
+  });
+});

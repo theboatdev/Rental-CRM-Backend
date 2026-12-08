@@ -5,6 +5,8 @@
  * from the tenant's config instead.
  */
 const VEHICLE_STATUSES = ['AVAILABLE', 'RENTED', 'MAINTENANCE'];
+/** Why a rental has extra days: extended before its return date, or returned after it. */
+const EXTRA_PERIOD_KINDS = ['EXTENSION', 'LATE_RETURN'];
 const TRANSMISSIONS = ['AUTOMATIC', 'MANUAL'];
 const FUEL_TYPES = ['PETROL', 'DIESEL', 'HYBRID', 'ELECTRIC'];
 /** Owned fleet vs supplier-sourced. Only used when modules.vehicles.thirdPartyVehicles is on. */
@@ -29,6 +31,7 @@ const MEMBER_STATUSES = ['active', 'removed'];
 
 module.exports = {
   VEHICLE_STATUSES,
+  EXTRA_PERIOD_KINDS,
   TRANSMISSIONS,
   FUEL_TYPES,
   VEHICLE_OWNERSHIPS,

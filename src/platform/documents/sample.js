@@ -33,10 +33,13 @@ function sampleReceipt(config, { now = new Date(), issuedBy = null } = {}) {
   const year = now.getUTCFullYear();
   const returnedAt = new Date(now.getTime() - 2 * 60 * 60 * 1000);
   const startDate = isoDay(new Date(now.getTime() - 5 * DAY_MS));
-  const endDate = isoDay(now);
+  // Booked for five days, returned a day late at a higher rate, so the preview shows an extra-days line.
+  const endDate = isoDay(new Date(now.getTime() - DAY_MS));
   const depositAmount = config.rules.defaultDepositAmount;
   const dailyRate = depositAmount > 0 ? Math.max(1, Math.round(depositAmount / 2)) : 100;
-  const totalAmount = dailyRate * 5;
+  const lateRate = Math.round(dailyRate * 1.25);
+  const extraPeriods = [{ kind: 'LATE_RETURN', from: isoDay(now), to: isoDay(now), days: 1, dailyRate: lateRate, extraCharge: lateRate }];
+  const totalAmount = dailyRate * 5 + lateRate;
   const advance = Math.round(totalAmount * 0.3);
   const method = config.lists.paymentMethods.find((item) => item.active)?.key ?? 'CASH';
   const points = config.modules.rentals.inspectionPoints;
@@ -76,6 +79,7 @@ function sampleReceipt(config, { now = new Date(), issuedBy = null } = {}) {
     totalDays: 5,
     dailyRate,
     totalAmount,
+    extraPeriods,
     depositAmount,
     paidAmount: totalAmount,
     depositRefunded: depositAmount > 0,

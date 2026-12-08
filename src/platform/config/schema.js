@@ -8,6 +8,8 @@ const { SUPPLIER_COST_BASES } = require('../../models/tenant/enums');
 
 const CONFIG_SCHEMA_VERSION = 1;
 const RESIDENT_TYPES = ['local', 'tourist'];
+/** How extra days (extensions, late returns) are charged: see modules.rentals.extraDaysPricing. */
+const EXTRA_DAYS_PRICING = ['customRate', 'dailyRatePlusLateFee'];
 /** Filters the tenant app's fleet tab can offer, in their default order. */
 const VEHICLE_FILTERS = ['status', 'transmission', 'fuelType', 'ownership', 'make', 'documentAlerts'];
 
@@ -167,7 +169,16 @@ const ModulesSchema = z.strictObject({
      * or vehicle rates. Payment ledger amounts stay visible so staff can still
      * collect money. Default off.
      */
-    hideBookingPricingWithoutFinancials: z.boolean().default(false)
+    hideBookingPricingWithoutFinancials: z.boolean().default(false),
+    /**
+     * How days added after booking (extensions and late returns) are charged:
+     * - customRate: at a rate staff choose for them (the daily rate by default)
+     * - dailyRatePlusLateFee: always at the daily rate, and a late return can
+     *   also carry a one-off late fee (defaultLateFee pre-filled)
+     */
+    extraDaysPricing: z.enum(EXTRA_DAYS_PRICING).default('customRate'),
+    /** dailyRatePlusLateFee: the late fee suggested on a late return; 0 = none. */
+    defaultLateFee: z.number().min(0).default(0)
   }),
   calendar: z.strictObject({ ...enabled }),
   payments: z.strictObject({ ...enabled }),
@@ -495,6 +506,7 @@ module.exports = {
   CONFIG_SCHEMA_VERSION,
   RESIDENT_TYPES,
   VEHICLE_FILTERS,
+  EXTRA_DAYS_PRICING,
   LIST_KEY_PATTERN,
   CUSTOM_FIELD_TYPES,
   CUSTOM_FIELD_KEY_PATTERN,

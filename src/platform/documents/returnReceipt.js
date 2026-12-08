@@ -19,6 +19,8 @@ const { fillPlaceholders } = require('../config/documents');
  *   vehicle: { plateNumber, make, model, year },
  *   startDate, endDate: 'YYYY-MM-DD', returnedAt: Date, totalDays,
  *   dailyRate, totalAmount, depositAmount, paidAmount, depositRefunded,
+ *   extraPeriods: [{ kind: 'EXTENSION' | 'LATE_RETURN', from, to: 'YYYY-MM-DD', days, dailyRate, extraCharge, lateFee }],
+ *                                                       // days added after booking; included in totalAmount
  *   fullPayment: null | { at: Date, by },                 // staff's confirmation of full payment
  *   startMileage, endMileage,
  *   details: [{ label, value, wide? }],                  // custom fields and notes, as text
@@ -379,6 +381,7 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
 
   // --- The rental period and odometer, as a grid of facts ------------------------------------------------------
   const facts = () => {
+    const extraDays = (receipt.extraPeriods ?? []).reduce((sum, period) => sum + period.days, 0);
     const distance = receipt.endMileage != null && receipt.startMileage != null ? receipt.endMileage - receipt.startMileage : null;
     const items = [
       [labelOf(config, 'rentals', 'startDate'), format.day(receipt.startDate)],
@@ -386,9 +389,9 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
       ['Returned on', format.dateTime(receipt.returnedAt)],
       [
         'Rental days',
-        receipt.billableDays != null && receipt.billableDays !== receipt.totalDays
+        (receipt.billableDays != null && receipt.billableDays !== receipt.totalDays
           ? `${format.number(receipt.totalDays)} (charged: ${format.number(receipt.billableDays)})`
-          : format.number(receipt.totalDays)
+          : format.number(receipt.totalDays)) + (extraDays > 0 ? ` (+${format.number(extraDays)} extra)` : '')
       ],
       ['Odometer out', receipt.startMileage != null ? format.distance(receipt.startMileage) : '—'],
       ['Odometer in', receipt.endMileage != null ? format.distance(receipt.endMileage) : '—'],
@@ -414,6 +417,8 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
   const charges = () => {
     heading('Charges');
     const chargedDays = receipt.billableDays ?? receipt.totalDays;
+    // totalAmount includes the extra periods, which get rows of their own.
+    const extraCharge = (receipt.extraPeriods ?? []).reduce((sum, period) => sum + period.extraCharge + (period.lateFee ?? 0), 0);
     const quantityLabel =
       receipt.billableDays != null && receipt.billableDays !== receipt.totalDays
         ? `${format.number(receipt.totalDays)} days (charged: ${format.number(chargedDays)})`
@@ -424,10 +429,20 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
           `Vehicle rental: ${vehicleName} (${receipt.vehicle.plateNumber})`,
           quantityLabel,
           format.money(receipt.dailyRate),
-          format.money(receipt.totalAmount)
+          format.money(receipt.totalAmount - extraCharge)
         ]
       }
     ];
+    for (const period of receipt.extraPeriods ?? []) {
+      const what = period.kind === 'EXTENSION' ? 'Extension' : 'Late return';
+      const span = period.from === period.to ? format.day(period.from) : `${format.day(period.from)} – ${format.day(period.to)}`;
+      if (period.days > 0) {
+        rows.push({
+          cells: [`${what}: ${span}`, `${format.number(period.days)} ${period.days === 1 ? 'day' : 'days'}`, format.money(period.dailyRate), format.money(period.extraCharge)]
+        });
+      }
+      if (period.lateFee > 0) rows.push({ cells: ['Late fee', '', '', format.money(period.lateFee)] });
+    }
     if (receipt.depositAmount > 0) {
       rows.push({ cells: [`${labelOf(config, 'rentals', 'depositAmount')} (refundable)`, '', '', format.money(receipt.depositAmount)] });
       if (receipt.depositRefunded) rows.push({ cells: [`${labelOf(config, 'rentals', 'depositAmount')} refunded`, '', '', format.money(-receipt.depositAmount)] });
