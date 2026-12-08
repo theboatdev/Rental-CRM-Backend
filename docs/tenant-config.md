@@ -178,6 +178,8 @@ Configs published before fields were configurable have no `fields`. The backend 
 | `showCustomFields` | `true` | The rental's custom fields and notes. File fields show as "Attached" |
 | `showSignatures` | `true` | Signature lines for the renter and the business |
 | `footer` | `Thank you for renting with {businessName}.` | Terms or a thank-you at the end; `""` for none |
+| `googleReviewUrl` | `null` | The business's Google review page, a full `https://` link. When set, the receipt ends with `googleReviewText` and the link, clickable in the PDF |
+| `googleReviewText` | `Enjoyed your rental? Please leave us a Google review.` | The request printed above the review link |
 | `paperSize` | `A4` (the base template: `LETTER`) | `A4` or `LETTER` |
 
 `returnStatement` and `footer` can use these placeholders, and no other `{names}`: `{businessName}`, `{renterName}`, `{vehicle}` (make and model), `{plateNumber}`, `{rentalCode}` and `{returnDate}`. `GET /api/platform/meta` lists them as `documentPlaceholders`.

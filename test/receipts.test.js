@@ -322,3 +322,29 @@ describe('documents config', () => {
     assert.equal(CONFIG_TEMPLATES.base.config.documents.returnReceipt.paperSize, 'LETTER');
   });
 });
+
+describe('the Google review link', () => {
+  const config = () => structuredClone(CONFIG_TEMPLATES['sri-lanka'].config);
+
+  it('is off by default, and shows the request and a clickable link when set', async () => {
+    const cfg = config();
+    assert.equal(parseTenantConfig(cfg).data.documents.returnReceipt.googleReviewUrl, null);
+    const plain = textOf(await renderReturnReceipt({ config: cfg, receipt: sampleReceipt(cfg) }, { compress: false }));
+    assert.ok(!plain.includes('Google review'));
+
+    cfg.documents.returnReceipt.googleReviewUrl = 'https://g.page/r/CShenaly123/review';
+    const pdf = await renderReturnReceipt({ config: cfg, receipt: sampleReceipt(cfg) }, { compress: false });
+    const text = textOf(pdf);
+    assert.ok(text.includes('Enjoyed your rental? Please leave us a Google review.'));
+    assert.ok(text.includes('g.page/r/CShenaly123/review'));
+    assert.ok(pdf.toString('latin1').includes('https://g.page/r/CShenaly123/review'), 'the link annotation');
+  });
+
+  it('takes only full web links', () => {
+    const cfg = config();
+    cfg.documents.returnReceipt.googleReviewUrl = 'g.page/r/CShenaly123/review';
+    const result = parseTenantConfig(cfg);
+    assert.equal(result.success, false);
+    assert.deepEqual(result.issues.map((issue) => issue.path), ['documents.returnReceipt.googleReviewUrl']);
+  });
+});

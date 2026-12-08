@@ -357,6 +357,15 @@ const placeholderText = (min, max) =>
       }
     });
 
+/** A full http(s) link, such as a Google review page. */
+const isWebLink = (value) => {
+  try {
+    return ['https:', 'http:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+};
+
 const ReturnReceiptSchema = z
   .strictObject({
     /** Completed rentals can be downloaded as a PDF bill for the renter, confirming the return. */
@@ -377,6 +386,16 @@ const ReturnReceiptSchema = z
     showSignatures: z.boolean().default(true),
     /** Terms or a thank-you, at the end. */
     footer: placeholderText(0, 600).default(RETURN_RECEIPT_DEFAULTS.footer),
+    /** The business's Google review page, linked at the end of the receipt. Null = no review link. */
+    googleReviewUrl: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(isWebLink, { error: 'Use the full link, starting with https://' })
+      .nullable()
+      .default(null),
+    /** The line asking for a review, above the link. */
+    googleReviewText: z.string().trim().min(1).max(160).default(RETURN_RECEIPT_DEFAULTS.googleReviewText),
     paperSize: z.enum(['A4', 'LETTER']).default('A4')
   })
   .prefault({});

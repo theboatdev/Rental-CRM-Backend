@@ -29,7 +29,8 @@ const fillPlaceholders = (text, values) => text.replace(PLACEHOLDER, (match, nam
 const RETURN_RECEIPT_DEFAULTS = {
   title: 'Rental invoice & return receipt',
   returnStatement: 'This confirms that {renterName} returned the {vehicle} ({plateNumber}) on {returnDate}, and that rental {rentalCode} is complete.',
-  footer: 'Thank you for renting with {businessName}.'
+  footer: 'Thank you for renting with {businessName}.',
+  googleReviewText: 'Enjoyed your rental? Please leave us a Google review.'
 };
 
 module.exports = { RETURN_RECEIPT_PLACEHOLDERS, RETURN_RECEIPT_DEFAULTS, unknownPlaceholders, fillPlaceholders };

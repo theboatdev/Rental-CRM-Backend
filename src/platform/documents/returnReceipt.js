@@ -1,5 +1,5 @@
 const PDFDocument = require('pdfkit');
-const { fillPlaceholders } = require('../config/documents');
+const { fillPlaceholders, RETURN_RECEIPT_DEFAULTS } = require('../config/documents');
 
 /**
  * The return receipt: the PDF bill a completed rental downloads as, issued
@@ -236,9 +236,9 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
     return doc.heightOfString(pdfText(text), { width: textWidth, lineGap, characterSpacing });
   };
   /** Writes `text` at (x, top) and returns its height. */
-  const write = (text, x, top, textWidth, { font = REGULAR, size = 9, color = COLORS.ink, align = 'left', lineGap = 1.5, characterSpacing = 0 } = {}) => {
+  const write = (text, x, top, textWidth, { font = REGULAR, size = 9, color = COLORS.ink, align = 'left', lineGap = 1.5, characterSpacing = 0, link } = {}) => {
     doc.font(font).fontSize(size).fillColor(color);
-    doc.text(pdfText(text), x, top, { width: textWidth, align, lineGap, characterSpacing });
+    doc.text(pdfText(text), x, top, { width: textWidth, align, lineGap, characterSpacing, ...(link ? { link, underline: true } : {}) });
     return measure(text, textWidth, { font, size, lineGap, characterSpacing });
   };
   const caption = (text, x, top, textWidth, options = {}) => write(String(text).toUpperCase(), x, top, textWidth, { font: BOLD, size: 7, color: COLORS.muted, characterSpacing: 0.6, ...options });
@@ -613,7 +613,16 @@ function renderReturnReceipt({ config, receipt, logo = null }, { compress = true
       const height = measure(footer, width, { size: 8.5 }) + 16;
       ensure(height);
       y += 12;
-      write(footer, left, y, width, { size: 8.5, color: COLORS.muted, align: 'center' });
+      y += write(footer, left, y, width, { size: 8.5, color: COLORS.muted, align: 'center' });
+    }
+    // The business's Google review page: the request, then the link (clickable in the PDF).
+    if (settings.googleReviewUrl) {
+      const text = settings.googleReviewText || RETURN_RECEIPT_DEFAULTS.googleReviewText;
+      const shown = settings.googleReviewUrl.replace(/^https?:\/\//, '').replace(/\/$/, '');
+      ensure(measure(text, width, { font: BOLD, size: 9 }) + measure(shown, width, { size: 8.5 }) + 16);
+      y += 12;
+      y += write(text, left, y, width, { font: BOLD, size: 9, align: 'center' }) + 2;
+      y += write(shown, left, y, width, { size: 8.5, color: brand || COLORS.ink, align: 'center', link: settings.googleReviewUrl });
     }
   };
 
