@@ -38,7 +38,9 @@ const BOOKING_PRICING_FIELDS = new Set([
   'supplierHireCostsTotal',
   'supplierLeaseCostsTotal',
   'billableDays',
-  'balance'
+  'balance',
+  'outstandingBalance',
+  'heldDeposit'
 ]);
 
 const isPlainObject = (value) => {
