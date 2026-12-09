@@ -106,24 +106,40 @@ const presentDocument = (d, ctx) => ({
   uploadedAt: iso(d.uploadedAt)
 });
 
-const presentRenter = (r, ctx, rentalsCount = 0) => ({
-  id: String(r._id),
-  profileId: r.profileId,
-  fullName: r.fullName,
-  phone: r.phone,
-  email: r.email ?? null,
-  residentType: r.residentType,
-  country: r.country ?? null,
-  address: r.address ?? null,
-  emergencyContact: r.emergencyContact?.name ? { name: r.emergencyContact.name, phone: r.emergencyContact.phone ?? null, relation: r.emergencyContact.relation ?? null } : null,
-  documents: r.documents.map((d) => presentDocument(d, ctx)),
-  compliance: complianceOf(r, ctx.config),
-  source: r.source,
-  notes: r.notes ?? '',
-  customFields: presentCustomFields(ctx, r.customFields, 'renters:read'),
-  rentalsCount,
-  createdAt: iso(r.createdAt)
-});
+const presentRenter = (r, ctx, rentalsCountOrStats = 0) => {
+  const stats =
+    typeof rentalsCountOrStats === 'number'
+      ? { rentalsCount: rentalsCountOrStats, activeRentalsCount: 0, reservedRentalsCount: 0, outstandingBalance: 0, heldDeposit: 0 }
+      : {
+          rentalsCount: rentalsCountOrStats?.rentalsCount ?? 0,
+          activeRentalsCount: rentalsCountOrStats?.activeRentalsCount ?? 0,
+          reservedRentalsCount: rentalsCountOrStats?.reservedRentalsCount ?? 0,
+          outstandingBalance: rentalsCountOrStats?.outstandingBalance ?? 0,
+          heldDeposit: rentalsCountOrStats?.heldDeposit ?? 0
+        };
+  return {
+    id: String(r._id),
+    profileId: r.profileId,
+    fullName: r.fullName,
+    phone: r.phone,
+    email: r.email ?? null,
+    residentType: r.residentType,
+    country: r.country ?? null,
+    address: r.address ?? null,
+    emergencyContact: r.emergencyContact?.name ? { name: r.emergencyContact.name, phone: r.emergencyContact.phone ?? null, relation: r.emergencyContact.relation ?? null } : null,
+    documents: r.documents.map((d) => presentDocument(d, ctx)),
+    compliance: complianceOf(r, ctx.config),
+    source: r.source,
+    notes: r.notes ?? '',
+    customFields: presentCustomFields(ctx, r.customFields, 'renters:read'),
+    rentalsCount: stats.rentalsCount,
+    activeRentalsCount: stats.activeRentalsCount,
+    reservedRentalsCount: stats.reservedRentalsCount,
+    outstandingBalance: stats.outstandingBalance,
+    heldDeposit: stats.heldDeposit,
+    createdAt: iso(r.createdAt)
+  };
+};
 
 /** `points` are the checked inspection points; `photos` the ones with a photo. */
 const presentInspection = (i, ctx) =>

@@ -12,6 +12,8 @@ const RESIDENT_TYPES = ['local', 'tourist'];
 const EXTRA_DAYS_PRICING = ['customRate', 'dailyRatePlusLateFee'];
 /** Filters the tenant app's fleet tab can offer, in their default order. */
 const VEHICLE_FILTERS = ['status', 'transmission', 'fuelType', 'ownership', 'make', 'documentAlerts'];
+/** Filters the tenant app's Renters page can offer, in their default order. */
+const RENTER_FILTERS = ['nationality', 'active', 'inactive', 'currentlyHired', 'repeatClients', 'outstandingBalance', 'depositHeld'];
 
 // ---------------------------------------------------------------------------
 // Primitive validators
@@ -150,7 +152,19 @@ const ModulesSchema = z.strictObject({
       ctx.addIssue({ code: 'custom', path: ['supplierCostDefaultBasis'], message: 'Must be one of the allowed bases' });
     }
   }),
-  renters: z.strictObject({ ...enabled }),
+  renters: z
+    .strictObject({
+      ...enabled,
+      /** When on (default): staff can search client profiles by name, phone, ID, or email. */
+      search: z.boolean().default(true),
+      /** Which client-profile filters are shown on the Renters page. */
+      filters: z.array(z.enum(RENTER_FILTERS)).default([...RENTER_FILTERS])
+    })
+    .superRefine((renters, ctx) => {
+      if (new Set(renters.filters).size !== renters.filters.length) {
+        ctx.addIssue({ code: 'custom', path: ['filters'], message: 'Each filter may only be listed once' });
+      }
+    }),
   rentals: z.strictObject({
     ...enabled,
     inspectionPoints: z.array(z.string().trim().min(1).max(60)).min(1).max(20),
@@ -548,6 +562,7 @@ module.exports = {
   RESIDENT_TYPES,
   VEHICLE_FILTERS,
   EXTRA_DAYS_PRICING,
+  RENTER_FILTERS,
   LIST_KEY_PATTERN,
   CUSTOM_FIELD_TYPES,
   CUSTOM_FIELD_KEY_PATTERN,

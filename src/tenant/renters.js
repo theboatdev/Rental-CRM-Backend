@@ -2,7 +2,7 @@ const { z } = require('zod');
 const { RESIDENT_TYPES } = require('../platform/config/schema');
 const { forbidden, notFound } = require('../platform/errors');
 const { parse, findOr404, nextCode, IdSchema, activeListKey, can, moduleOn } = require('./common');
-const { presentRenter, presentRental } = require('./presenters');
+const { presentRenter, presentRental, owedOn } = require('./presenters');
 const { recordAudit } = require('./audit');
 const { parseRecord, customFieldsInput, updateWithCustomFields, changedCustomFields, customFieldFiles, discardReplacedFieldFiles } = require('./fields');
 const { fileInput, discardFiles } = require('./files');
@@ -49,9 +49,6 @@ const RenterUpdateSchema = (ctx) =>
 
 const AttachFileSchema = (ctx) => z.strictObject({ file: fileInput(ctx, 'document') });
 
-/** Rentals that count towards a renter's history (not reservations or cancellations). */
-const COUNTED = { status: { $in: ['ACTIVE', 'COMPLETED'] } };
-
 /**
  * Saves a parsed profile with the next code with the `rules.codePrefixes.renter`
  * prefix, e.g. SR-0146. The guest portal calls it inside its booking transaction.
@@ -60,6 +57,28 @@ async function insertRenter(ctx, data, { source = 'COUNTER', session } = {}) {
   const profileId = await nextCode(ctx, { prefix: ctx.config.rules.codePrefixes.renter, sequence: 'renter', session });
   const [renter] = await ctx.models.Renter.create([{ ...data, profileId, source }], { session });
   return renter.toObject();
+}
+
+/** Computes per-renter rental counts and balances from a list of Rental records. */
+function summarizeRenterRentals(rentals) {
+  const byRenter = new Map();
+  for (const r of rentals) {
+    const key = String(r.renter);
+    let s = byRenter.get(key);
+    if (!s) {
+      s = { rentalsCount: 0, activeRentalsCount: 0, reservedRentalsCount: 0, outstandingBalance: 0, heldDeposit: 0 };
+      byRenter.set(key, s);
+    }
+    if (r.status === 'ACTIVE' || r.status === 'COMPLETED') s.rentalsCount += 1;
+    if (r.status === 'ACTIVE') s.activeRentalsCount += 1;
+    if (r.status === 'RESERVED') s.reservedRentalsCount += 1;
+    if (r.status !== 'CANCELLED') {
+      const owed = owedOn(r);
+      if (owed > 0) s.outstandingBalance += owed;
+      if (!r.depositRefunded && (r.depositAmount ?? 0) > 0) s.heldDeposit += r.depositAmount;
+    }
+  }
+  return byRenter;
 }
 
 /**
@@ -78,26 +97,29 @@ function createRenters({ platformDb }) {
     document.verified ? { ...document, verifiedBy: ctx.actor, verifiedAt: new Date() } : document;
 
   return {
-    /** Newest first, each with its number of active and completed rentals. */
+    /** Newest first, each with its rental counts, outstanding balance and held deposit. */
     async listRenters(ctx) {
-      const [renters, counts] = await Promise.all([
+      const [renters, rentals] = await Promise.all([
         ctx.models.Renter.find().sort({ createdAt: -1 }).lean(),
-        ctx.models.Rental.aggregate([{ $match: COUNTED }, { $group: { _id: '$renter', count: { $sum: 1 } } }])
+        ctx.models.Rental.find({ status: { $ne: 'CANCELLED' } })
+          .select('renter status totalAmount depositAmount depositRefunded paidAmount')
+          .lean()
       ]);
-      const countOf = new Map(counts.map(({ _id, count }) => [String(_id), count]));
-      return renters.map((r) => presentRenter(r, ctx, countOf.get(String(r._id)) ?? 0));
+      const statsOf = summarizeRenterRentals(rentals);
+      return renters.map((r) => presentRenter(r, ctx, statsOf.get(String(r._id))));
     },
 
     async getRenter(ctx, renterId) {
       const renter = await findOr404(ctx.models.Renter, renterId, 'Renter');
       const showRentals = can(ctx, 'rentals:read') && moduleOn(ctx, 'rentals');
-      const rentals = showRentals
-        ? await ctx.models.Rental.find({ renter: renter._id }).sort({ startDate: -1 }).populate('vehicle', 'plateNumber make model').lean()
-        : null;
-      const rentalsCount = await ctx.models.Rental.countDocuments({ renter: renter._id, ...COUNTED });
+      const allRentals = await ctx.models.Rental.find({ renter: renter._id })
+        .sort({ startDate: -1 })
+        .populate('vehicle', 'plateNumber make model')
+        .lean();
+      const stats = summarizeRenterRentals(allRentals).get(String(renter._id));
       return {
-        ...presentRenter(renter, ctx, rentalsCount),
-        rentals: rentals && rentals.map((r) => presentRental({ ...r, renter }, ctx))
+        ...presentRenter(renter, ctx, stats),
+        rentals: showRentals ? allRentals.map((r) => presentRental({ ...r, renter }, ctx)) : null
       };
     },
 

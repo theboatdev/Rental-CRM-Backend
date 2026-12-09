@@ -40,7 +40,9 @@ const BOOKING_PRICING_FIELDS = new Set([
   'billableDays',
   'extraCharge',
   'lateFee',
-  'balance'
+  'balance',
+  'outstandingBalance',
+  'heldDeposit'
 ]);
 
 const isPlainObject = (value) => {
