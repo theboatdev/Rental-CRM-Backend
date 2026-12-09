@@ -16,6 +16,7 @@ const { createSecretBox } = require('./platform/secrets');
 const { createWhatsAppGateway } = require('./platform/whatsapp');
 const { createIntegrations } = require('./platform/integrations');
 const { createDigests } = require('./platform/digests');
+const { createMailer } = require('./platform/mailer');
 
 /**
  * Builds the Express app.
@@ -28,10 +29,13 @@ const { createDigests } = require('./platform/digests');
  *   one, uploads respond 503.
  * - `secretBox` encrypts integration credentials (secrets.js); `whatsapp`
  *   sends digests (a fake in tests). With `scheduleDigests`, digests go out
- *   on each tenant's schedule.
+ *   on each tenant's schedule. `mailer` sends email through tenants' own SMTP
+ *   servers (mailer.js; a fake in tests).
  * - `webhookSigningSecret` verifies /webhooks/clerk.
  * - `trustProxy` is Express's `trust proxy` setting, so the public routes'
  *   rate limits see client IPs behind a load balancer.
+ * - `tenantCacheTtlMs` is how long a tenant's config is cached per request
+ *   (resolveTenant's default when left out; 0 in tests that publish configs).
  */
 function createApp({
   platformAuth,
@@ -41,9 +45,11 @@ function createApp({
   storage = createStorageGateway({}),
   secretBox = createSecretBox(),
   whatsapp = createWhatsAppGateway(),
+  mailer = createMailer(),
   scheduleDigests = false,
   webhookSigningSecret,
-  trustProxy = false
+  trustProxy = false,
+  tenantCacheTtlMs
 }) {
   const getTenantDb = platformDb && createTenantDbGetter(platformDb);
   const service = platformDb && createPlatformService({ platformDb, getTenantDb, clerk, storage });
@@ -72,8 +78,8 @@ function createApp({
     });
   });
 
-  app.use('/api/platform', createPlatformRouter({ service, tenantUsers, integrations, platformAuth, platformDb }));
-  app.use('/api/v1', createTenantRouter({ tenantAuth, platformDb, getTenantDb, directory: service, clerk, memberSync, storage, digests }));
+  app.use('/api/platform', createPlatformRouter({ service, tenantUsers, integrations, mailer, platformAuth, platformDb }));
+  app.use('/api/v1', createTenantRouter({ tenantAuth, platformDb, getTenantDb, directory: service, clerk, memberSync, storage, digests, integrations, mailer, cacheTtlMs: tenantCacheTtlMs }));
   app.use('/api/public/:slug', createPublicRouter({ platformDb, getTenantDb, directory: service, storage }));
 
   app.use(errorHandler);

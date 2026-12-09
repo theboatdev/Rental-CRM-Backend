@@ -10,6 +10,7 @@ const { createCosts } = require('../tenant/costs');
 const { createDashboard } = require('../tenant/dashboard');
 const { createUploads, UPLOAD_PERMISSIONS } = require('../tenant/files');
 const { createReceipts } = require('../tenant/receipts');
+const { createBookingInvoices } = require('../tenant/bookingInvoice');
 
 /** `requireModule` then `requirePermission`, so a disabled module is a 404 before permissions are checked. */
 const guard = (moduleKey, permission) => [requireModule(moduleKey), requirePermission(permission)];
@@ -18,11 +19,12 @@ const guard = (moduleKey, permission) => [requireModule(moduleKey), requirePermi
  * The day-to-day operations routes of the tenant API, registered on its
  * router (after the tenant chain). `digests` sends the WhatsApp digest (src/platform/digests.js).
  */
-function registerOperationRoutes(router, { platformDb, digests, loadLogo }) {
+function registerOperationRoutes(router, { platformDb, digests, integrations, mailer, loadLogo }) {
   const vehicles = createVehicles({ platformDb });
   const renters = createRenters({ platformDb });
   const suppliers = createSuppliers();
-  const rentals = createRentals({ platformDb });
+  const bookingInvoices = createBookingInvoices({ integrations, mailer, ...(loadLogo ? { loadLogo } : {}) });
+  const rentals = createRentals({ platformDb, bookingInvoices });
   const payments = createPayments({ platformDb });
   const costs = createCosts({ platformDb });
   const dashboard = createDashboard();

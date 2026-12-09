@@ -3,7 +3,7 @@ const { MODULES, MODULE_KEYS, TAB_MODULE_KEYS } = require('./modules');
 const { formatPath } = require('./path');
 const { FINANCIAL_FIELDS, BOOKING_PRICING_FIELDS } = require('../rbac/financialFields');
 const { BUILT_IN_FIELDS, FIELD_SECTIONS } = require('./fields');
-const { RETURN_RECEIPT_DEFAULTS, RETURN_RECEIPT_PLACEHOLDERS, unknownPlaceholders } = require('./documents');
+const { RETURN_RECEIPT_DEFAULTS, RETURN_RECEIPT_PLACEHOLDERS, BOOKING_INVOICE_DEFAULTS, BOOKING_INVOICE_PLACEHOLDERS, unknownPlaceholders } = require('./documents');
 const { SUPPLIER_COST_BASES } = require('../../models/tenant/enums');
 
 const CONFIG_SCHEMA_VERSION = 1;
@@ -343,16 +343,16 @@ const DEFAULT_FIELDS = FieldsSchema.parse(undefined);
 
 // Documents: what the PDFs the tenant app issues contain (./documents.js).
 
-/** Text that may use the return receipt's placeholders, and no other `{names}`. */
-const placeholderText = (min, max) =>
+/** Text that may use `placeholders` (default: the return receipt's), and no other `{names}`. */
+const placeholderText = (min, max, placeholders = RETURN_RECEIPT_PLACEHOLDERS) =>
   z
     .string()
     .trim()
     .min(min)
     .max(max)
     .superRefine((text, ctx) => {
-      for (const name of unknownPlaceholders(text)) {
-        const known = RETURN_RECEIPT_PLACEHOLDERS.map((p) => `{${p.key}}`).join(', ');
+      for (const name of unknownPlaceholders(text, placeholders)) {
+        const known = placeholders.map((p) => `{${p.key}}`).join(', ');
         ctx.addIssue({ code: 'custom', message: `{${name}} isn't a placeholder. Use ${known}` });
       }
     });
@@ -400,7 +400,29 @@ const ReturnReceiptSchema = z
   })
   .prefault({});
 
-const DocumentsSchema = z.strictObject({ returnReceipt: ReturnReceiptSchema }).prefault({});
+const bookingInvoiceText = (min, max) => placeholderText(min, max, BOOKING_INVOICE_PLACEHOLDERS);
+
+const BookingInvoiceSchema = z
+  .strictObject({
+    /**
+     * Emails the booking invoice (PDF) to the renter when staff place a
+     * booking. Needs the renter's email and the tenant's SMTP connection
+     * (integrations); without either the booking goes ahead and nothing is sent.
+     */
+    autoEmail: z.boolean().default(false),
+    title: z.string().trim().min(1).max(60).default(BOOKING_INVOICE_DEFAULTS.title),
+    /** Lines printed under the business name: address, registration or tax number. */
+    issuerDetails: z.array(z.string().trim().min(1).max(120)).max(6).default([]),
+    emailSubject: bookingInvoiceText(1, 150).default(BOOKING_INVOICE_DEFAULTS.emailSubject),
+    /** Plain text; the invoice is attached as a PDF. */
+    emailBody: bookingInvoiceText(1, 2000).default(BOOKING_INVOICE_DEFAULTS.emailBody),
+    /** Terms or a thank-you, at the end of the PDF. */
+    footer: bookingInvoiceText(0, 600).default(BOOKING_INVOICE_DEFAULTS.footer),
+    paperSize: z.enum(['A4', 'LETTER']).default('A4')
+  })
+  .prefault({});
+
+const DocumentsSchema = z.strictObject({ returnReceipt: ReturnReceiptSchema, bookingInvoice: BookingInvoiceSchema }).prefault({});
 
 /** `documents` with every setting at its default. */
 const DEFAULT_DOCUMENTS = DocumentsSchema.parse(undefined);

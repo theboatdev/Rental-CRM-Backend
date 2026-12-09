@@ -1,3 +1,4 @@
+const { renderBookingInvoice, invoiceFilename } = require('./bookingInvoice');
 const { renderReturnReceipt, receiptFilename, formattersFor, rentalDetails, renterDetails, listLabel, PAYMENT_TYPE_LABELS } = require('./returnReceipt');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -107,4 +108,37 @@ async function previewReturnReceipt(config, { issuedBy = null, logo = null } = {
   return { filename: `preview-${receiptFilename(receipt.code)}`, contentType: 'application/pdf', body: await renderReturnReceipt({ config, receipt, logo }) };
 }
 
-module.exports = { sampleReceipt, previewReturnReceipt };
+/** A sample booking for `config`: five days from next week, with a 30% advance paid. */
+function sampleInvoice(config, { now = new Date() } = {}) {
+  const prefixes = config.rules.codePrefixes;
+  const depositAmount = config.rules.defaultDepositAmount;
+  const dailyRate = depositAmount > 0 ? Math.max(1, Math.round(depositAmount / 2)) : 100;
+  const totalAmount = dailyRate * 5;
+  return {
+    code: `${prefixes.booking}-${now.getUTCFullYear()}-0043`,
+    renter: {
+      fullName: 'Sample Renter',
+      profileId: `${prefixes.renter}-0146`,
+      phone: '+94 77 123 4567',
+      details: renterDetails(config, { email: 'renter@example.com', address: '12 Sample Road', country: 'Sri Lanka' })
+    },
+    vehicle: { make: 'Toyota', model: 'Aqua', year: 2021 },
+    startDate: isoDay(new Date(now.getTime() + 7 * DAY_MS)),
+    endDate: isoDay(new Date(now.getTime() + 11 * DAY_MS)),
+    totalDays: 5,
+    billableDays: null,
+    dailyRate,
+    totalAmount,
+    depositAmount,
+    paidAmount: Math.round(totalAmount * 0.3),
+    issuedAt: now
+  };
+}
+
+/** The booking invoice of a sample booking, for previewing a config. */
+async function previewBookingInvoice(config, { logo = null } = {}) {
+  const invoice = sampleInvoice(config);
+  return { filename: `preview-${invoiceFilename(invoice.code)}`, contentType: 'application/pdf', body: await renderBookingInvoice({ config, invoice, logo }) };
+}
+
+module.exports = { sampleReceipt, previewReturnReceipt, sampleInvoice, previewBookingInvoice };

@@ -521,7 +521,11 @@ async function bookClassWithin(ctx, session, data, { source = 'COUNTER' } = {}) 
   return { rental: created.toObject(), vehicle: null, renter, requestedMake: capacity.make, requestedModel: capacity.model };
 }
 
-function createRentals({ platformDb }) {
+/**
+ * `bookingInvoices` (src/tenant/bookingInvoice.js), when given, emails the
+ * booking invoice after staff place a booking, if the tenant turned that on.
+ */
+function createRentals({ platformDb, bookingInvoices }) {
   const refreshStorage = (ctx) => refreshStorageUsage({ Tenant: platformDb.models.Tenant, tenantId: ctx.tenantId, models: ctx.models });
 
   /** Inside a transaction: checks a RESERVED rental in, renting its vehicle out. */
@@ -632,6 +636,8 @@ function createRentals({ platformDb }) {
       const fieldFiles = [...customFieldFiles(data.customFields), ...customFieldFiles(data.advance?.customFields)];
       if (photos || fieldFiles.length) await refreshStorage(ctx);
       await recordAudit(ctx, { action: data.pickup ? 'rental.dispatched' : 'rental.reserved', entityType: 'rental', entityId: String(rentalId), summary });
+      // In the background: an SMTP problem never fails or slows the booking (the outcome is audited).
+      bookingInvoices?.emailOnBooking(ctx, String(rentalId)).catch((error) => console.error(`[booking-invoice] ${error.message}`));
       return getRental(ctx, String(rentalId));
     },
 

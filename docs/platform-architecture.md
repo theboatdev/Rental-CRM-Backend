@@ -263,6 +263,13 @@ The backend sends each tenant's weekly digest from the tenant's own WhatsApp Bus
 - **Content.** The same text as the preview (`dashboard.whatsappDigest`). Scheduled digests go to management, so they include the money lines.
 - **Text or template.** Meta only delivers free-form text within 24 hours of the recipient's last message to the business. With a template in the connection, the digest is sent as that template, which arrives at any time. The template's body takes two variables: `{{1}}` the company's display name, `{{2}}` the digest on one line (at most 900 characters, since template variables can't hold line breaks). Without a template, it's sent as plain text.
 - **Results.** Each run records each recipient's result and Meta's error. A run is `sent`, `partial` or `failed`; it also fails with a reason when WhatsApp isn't connected or no recipients are set. The tenant app shows the latest runs, and members with `whatsapp:manage` can send it now (`POST /api/v1/whatsapp/digest/send`), with what they may see.
+
+### Booking invoice emails
+
+When a tenant turns on `documents.bookingInvoice.autoEmail`, staff bookings email the renter a PDF invoice through the tenant's own SMTP server (`src/tenant/bookingInvoice.js`, `src/platform/mailer.js`, nodemailer).
+
+- **Connection.** A super admin enters it on the tenant's page in the admin dashboard: host, port, TLS, username, password, sender and an optional reply-to. It's one `tenant_secrets` record (`email.smtp`), encrypted like the WhatsApp connection. Responses never include the password (`hasPassword` says whether one is stored). "Send test email" checks the login and sends a test message; a refusal responds 502 `smtp_failed`.
+- **Sending.** After the booking is saved, in the background. A failure never fails the booking: the tenant's audit log gets `rental.invoice_emailed` or `rental.invoice_email_failed`.
 - `WHATSAPP_GRAPH_VERSION` picks the Graph API version (`v25.0` by default).
 
 ## Platform API
@@ -289,6 +296,7 @@ The super admin API, under `/api/platform`. Every route requires a Clerk session
 | `GET /tenants/:id/invitations` · `POST /tenants/:id/invitations` · `DELETE …/invitations/:invitationId` | Pending invitations · invite `{ email, roleKey }` · revoke |
 | `PATCH /tenants/:id/members/:memberId` · `DELETE /tenants/:id/members/:memberId` | Change a user's role · remove them |
 | `POST /tenants/:id/uploads/logo` | Sign a browser upload of the tenant's logo, a public image |
+| `GET /tenants/:id/integrations/smtp` · `PUT …` · `DELETE …` · `POST …/test` | The tenant's SMTP server (never the password) · set it (`{ host, port, secure, username, password?, fromName, fromEmail, replyTo }`; without `password`, the current one stays) · remove it · send a test email (`{ to }`) |
 | `GET /tenants/:id/integrations/whatsapp` · `PUT …` · `DELETE …` | The tenant's WhatsApp connection (never the token) · set it (`{ phoneNumberId, accessToken?, templateName, templateLanguage }`; without `accessToken`, the current one stays) · remove it |
 
 The user routes (`src/platform/tenantUsers.js`) run the tenant's team rules (`src/tenant/team.js`): `maxUsers` counting pending invitations, at least one Owner, Clerk kept in step. The super admin acts as an Owner, so they can make or remove Owners. Changes need an active tenant and are recorded in both the platform's and the tenant's audit log.

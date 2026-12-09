@@ -193,9 +193,31 @@ The receipt also uses `branding` (name, tagline, logo, colour, support phone and
 
 The config editor's **Documents** tab edits these settings and previews the receipt of a sample rental (`POST /api/platform/documents/return-receipt/preview`).
 
+### Booking invoice
+
+`documents.bookingInvoice` sets up the **booking invoice**: a PDF emailed to the renter when staff place a booking (`POST /api/v1/rentals`). It shows the booking, the full booking amount (rental plus deposit), any advance paid, and the amount still to be paid. It names the vehicle by make and model only, **never by plate**. It is off by default, and configs published before it existed read as off.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `autoEmail` | `false` | On: email the invoice when staff place a booking |
+| `title` | `Booking invoice` | The PDF's title |
+| `issuerDetails` | `[]` | Up to 6 lines under the business name |
+| `emailSubject` | `Your booking {bookingCode} with {businessName}` | The email's subject |
+| `emailBody` | A short greeting with the dates and amounts | The email's plain-text message; the PDF is attached |
+| `footer` | `Thank you for booking with {businessName}.` | Text at the end of the PDF; `""` for none |
+| `paperSize` | `A4` | `A4` or `LETTER` |
+
+`emailSubject`, `emailBody` and `footer` can use `{businessName}`, `{renterName}`, `{vehicle}`, `{bookingCode}`, `{startDate}`, `{endDate}`, `{totalAmount}` (the full booking amount) and `{amountDue}` (what's left to pay). There is no `{plateNumber}`, and the config is rejected if a text uses it.
+
+- **Sending.** Mail goes through the tenant's own SMTP server, which a super admin sets on the tenant's page in the admin dashboard (`email.smtp` in `tenant_secrets`, see [platform-architecture.md](platform-architecture.md)).
+- **When it's skipped.** No email is sent when `autoEmail` is off, SMTP isn't connected, or the renter has no email. Online portal bookings are never emailed.
+- **Never blocks a booking.** The email goes out in the background after the booking is saved. The tenant's audit log records `rental.invoice_emailed`, or `rental.invoice_email_failed` with the server's error.
+
+The **Documents** tab edits these settings and previews a sample booking's invoice (`POST /api/platform/documents/booking-invoice/preview`).
+
 ## What does not belong in config
 
-- **Secrets.** API tokens, such as for the WhatsApp Cloud API, go in `tenant_secrets` in the platform DB, encrypted. Config is visible to the tenant app and to every super admin.
+- **Secrets.** API tokens and passwords, such as for the WhatsApp Cloud API or SMTP, go in `tenant_secrets` in the platform DB, encrypted. Config is visible to the tenant app and to every super admin.
 - **Per-record data.** Vehicle rates and deposits live on the records; config only holds defaults such as `defaultDepositAmount`.
 - **Permissions.** Roles live in the tenant DB and are managed by the tenant admin. See [rbac.md](rbac.md).
 
