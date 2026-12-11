@@ -211,7 +211,8 @@ The config editor's **Documents** tab edits these settings and previews the rece
 
 - **Sending.** Mail goes through the tenant's own SMTP server, which a super admin sets on the tenant's page in the admin dashboard (`email.smtp` in `tenant_secrets`, see [platform-architecture.md](platform-architecture.md)).
 - **When it's skipped.** No email is sent when `autoEmail` is off, SMTP isn't connected, or the renter has no email. Online portal bookings are never emailed.
-- **Never blocks a booking.** The email goes out in the background after the booking is saved. The tenant's audit log records `rental.invoice_emailed`, or `rental.invoice_email_failed` with the server's error.
+- **Never fails a booking.** After the booking is saved, the API waits up to 8 seconds for the email and returns the outcome as `invoiceEmail` in the `POST /api/v1/rentals` response: `sent`, `skipped` (with the reason), `failed` (with the server's error), or `sending` if it's still going (it then finishes in the background). It is `null` when `autoEmail` is off. The tenant app shows it as a notification after booking.
+- **Audit.** The tenant's audit log records `rental.invoice_emailed`, `rental.invoice_email_skipped` or `rental.invoice_email_failed`.
 
 The **Documents** tab edits these settings and previews a sample booking's invoice (`POST /api/platform/documents/booking-invoice/preview`).
 

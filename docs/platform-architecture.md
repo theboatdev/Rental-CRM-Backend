@@ -269,7 +269,7 @@ The backend sends each tenant's weekly digest from the tenant's own WhatsApp Bus
 When a tenant turns on `documents.bookingInvoice.autoEmail`, staff bookings email the renter a PDF invoice through the tenant's own SMTP server (`src/tenant/bookingInvoice.js`, `src/platform/mailer.js`, nodemailer).
 
 - **Connection.** A super admin enters it on the tenant's page in the admin dashboard: host, port, TLS, username, password, sender and an optional reply-to. It's one `tenant_secrets` record (`email.smtp`), encrypted like the WhatsApp connection. Responses never include the password (`hasPassword` says whether one is stored). "Send test email" checks the login and sends a test message; a refusal responds 502 `smtp_failed`.
-- **Sending.** After the booking is saved, in the background. A failure never fails the booking: the tenant's audit log gets `rental.invoice_emailed` or `rental.invoice_email_failed`.
+- **Sending.** After the booking is saved. The booking response waits up to 8 seconds and includes the outcome (`invoiceEmail`: `sent`, `skipped`, `failed` or `sending`), which the tenant app shows as a notification. A failure never fails the booking, and the tenant's audit log gets `rental.invoice_emailed`, `rental.invoice_email_skipped` or `rental.invoice_email_failed`.
 - `WHATSAPP_GRAPH_VERSION` picks the Graph API version (`v25.0` by default).
 
 ## Platform API

@@ -9,6 +9,7 @@ const { CONFIG_TEMPLATES } = require('../src/platform/config/templates');
 const { parseTenantConfig } = require('../src/platform/config/schema');
 const { renderBookingInvoice } = require('../src/platform/documents/bookingInvoice');
 const { sampleInvoice } = require('../src/platform/documents/sample');
+const { createBookingInvoices } = require('../src/tenant/bookingInvoice');
 const { unauthenticated } = require('../src/platform/errors');
 const { todayIn, addDays } = require('../src/tenant/common');
 const { startTestDb } = require('./helpers/db');
@@ -232,6 +233,7 @@ describe('emailing the booking invoice', () => {
 
   it('sends nothing while auto-email is off', async () => {
     const { rental } = await book();
+    assert.equal(rental.invoiceEmail, null, 'no outcome to show when auto-email is off');
     await settled(rental.id, { expectEntry: false });
     assert.equal(transports.state.sent.length, 0);
   });
@@ -239,6 +241,7 @@ describe('emailing the booking invoice', () => {
   it('emails the renter the PDF with the full amount and amount due, and no plate, when it is on', async () => {
     await setAutoEmail(true);
     const { rental, plateNumber } = await book();
+    assert.deepEqual(rental.invoiceEmail, { status: 'sent', to: 'guest@example.com' }, 'the booking response says it was sent');
     const entries = await settled(rental.id);
     assert.ok(entries.some((entry) => entry.action === 'rental.invoice_emailed'), JSON.stringify(entries));
 
@@ -258,11 +261,13 @@ describe('emailing the booking invoice', () => {
     assert.ok(!attachment.content.toString('latin1').includes(plateNumber));
   });
 
-  it('skips renters without an email, and the booking still succeeds', async () => {
+  it('skips renters without an email, says so, and the booking still succeeds', async () => {
     const { rental } = await book({ email: null });
-    const entries = await settled(rental.id, { expectEntry: false });
+    assert.equal(rental.invoiceEmail.status, 'skipped');
+    assert.equal(rental.invoiceEmail.reason, 'no_email');
+    const entries = await settled(rental.id);
     assert.equal(transports.state.sent.length, 0);
-    assert.ok(!entries.some((entry) => entry.action.startsWith('rental.invoice_')));
+    assert.ok(entries.some((entry) => entry.action === 'rental.invoice_email_skipped' && /no email/.test(entry.summary)), JSON.stringify(entries));
   });
 
   it('emails class holds too, naming the requested make and model', async () => {
@@ -278,6 +283,8 @@ describe('emailing the booking invoice', () => {
   it('keeps the booking and audits the failure when the SMTP server refuses', async () => {
     transports.state.fail = 'Connection refused';
     const { rental } = await book();
+    assert.equal(rental.invoiceEmail.status, 'failed');
+    assert.match(rental.invoiceEmail.message, /Connection refused/);
     const entries = await settled(rental.id);
     const failed = entries.find((entry) => entry.action === 'rental.invoice_email_failed');
     assert.ok(failed, JSON.stringify(entries));
@@ -288,7 +295,32 @@ describe('emailing the booking invoice', () => {
   it('sends nothing once SMTP is disconnected', async () => {
     assert.equal((await platform('DELETE', '/integrations/smtp')).body.connected, false);
     const { rental } = await book();
-    await settled(rental.id, { expectEntry: false });
+    assert.equal(rental.invoiceEmail.status, 'skipped');
+    assert.equal(rental.invoiceEmail.reason, 'no_smtp');
+    const entries = await settled(rental.id);
+    assert.ok(entries.some((entry) => entry.action === 'rental.invoice_email_skipped'));
     assert.equal(transports.state.sent.length, 0);
+  });
+
+  it("answers 'sending' when the SMTP server is slow, and finishes in the background", async () => {
+    const { rental } = await book(); // SMTP is disconnected here; this test brings its own
+    const { Rental, AuditLog } = db.getTenantDb(tenant.dbName).models;
+    let release;
+    const slowMailer = { send: () => new Promise((resolve) => (release = resolve)) };
+    const invoices = createBookingInvoices({ integrations: { smtpFor: async () => SMTP }, mailer: slowMailer, loadLogo: async () => null });
+    const ctx = {
+      models: db.getTenantDb(tenant.dbName).models,
+      config: parseTenantConfig((await service.getActiveConfig(tenant.id)).config).data,
+      tenantId: tenant.id,
+      actor: { id: 'user_owner', name: 'Owner' }
+    };
+    assert.ok(await Rental.exists({ _id: rental.id }));
+    assert.deepEqual(await invoices.invoiceEmailFor(ctx, rental.id, { waitMs: 50 }), { status: 'sending' });
+    while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+    release({ messageId: '<slow@test>' });
+    for (let attempt = 0; attempt < 50 && !(await AuditLog.exists({ entityId: rental.id, action: 'rental.invoice_emailed' })); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(await AuditLog.exists({ entityId: rental.id, action: 'rental.invoice_emailed' }), 'it still finishes and is audited');
   });
 });

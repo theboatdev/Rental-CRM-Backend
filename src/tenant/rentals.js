@@ -636,9 +636,10 @@ function createRentals({ platformDb, bookingInvoices }) {
       const fieldFiles = [...customFieldFiles(data.customFields), ...customFieldFiles(data.advance?.customFields)];
       if (photos || fieldFiles.length) await refreshStorage(ctx);
       await recordAudit(ctx, { action: data.pickup ? 'rental.dispatched' : 'rental.reserved', entityType: 'rental', entityId: String(rentalId), summary });
-      // In the background: an SMTP problem never fails or slows the booking (the outcome is audited).
-      bookingInvoices?.emailOnBooking(ctx, String(rentalId)).catch((error) => console.error(`[booking-invoice] ${error.message}`));
-      return getRental(ctx, String(rentalId));
+      // The invoice email, if the tenant turned it on. It never fails the booking; its outcome comes back as
+      // `invoiceEmail` (null when auto-email is off), or 'sending' if it takes longer than a few seconds.
+      const invoiceEmail = bookingInvoices ? await bookingInvoices.invoiceEmailFor(ctx, String(rentalId)) : null;
+      return { ...(await getRental(ctx, String(rentalId))), invoiceEmail };
     },
 
     /**
