@@ -30,9 +30,10 @@ const OPEN_ROUTES = ['/me', '/config'];
  * `memberSync`, when given, creates a missing member from their Clerk membership;
  * `storage` is the file storage gateway (src/platform/storage.js), reached as `ctx.storage`;
  * `digests` sends the WhatsApp digest (src/platform/digests.js);
+ * `integrations` and `mailer` email booking invoices through the tenant's SMTP (src/tenant/bookingInvoice.js);
  * `loadLogo` fetches `branding.logoUrl` for PDFs (defaults to src/platform/documents/images.js).
  */
-function createTenantRouter({ tenantAuth, platformDb, getTenantDb, directory, clerk, memberSync, storage = createStorageGateway({}), digests, loadLogo, cacheTtlMs }) {
+function createTenantRouter({ tenantAuth, platformDb, getTenantDb, directory, clerk, memberSync, storage = createStorageGateway({}), digests, integrations, mailer, loadLogo, cacheTtlMs }) {
   const team = createTeam({ clerk, platformDb });
   const roles = createRoles({ clerk });
   const router = express.Router();
@@ -101,7 +102,7 @@ function createTenantRouter({ tenantAuth, platformDb, getTenantDb, directory, cl
     )
   );
 
-  registerOperationRoutes(router, { platformDb, digests, loadLogo });
+  registerOperationRoutes(router, { platformDb, digests, integrations, mailer, loadLogo });
 
   return router;
 }

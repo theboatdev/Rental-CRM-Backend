@@ -180,6 +180,17 @@ describe('the return receipt PDF', () => {
     }
   });
 
+  it('lists extra days as their own charges, with the rental row showing only the booked days', async () => {
+    const cfg = config();
+    const receipt = sampleReceipt(cfg); // booked 5 days, returned a day late at a higher rate
+    const [late] = receipt.extraPeriods;
+    const text = textOf(await render(cfg, receipt));
+    for (const expected of ['Late return:', '(+1 extra)', 'Paid in full']) assert.ok(text.includes(expected), `Missing "${expected}"`);
+    const money = (amount) => new Intl.NumberFormat(cfg.locale.dateLocale, { style: 'currency', currency: cfg.locale.currency, currencyDisplay: 'code', maximumFractionDigits: 0 }).format(amount);
+    assert.ok(text.includes(pdfText(money(receipt.totalAmount - late.extraCharge))), 'rental row shows the booked amount');
+    assert.ok(text.includes(pdfText(money(late.extraCharge))), 'late row shows its charge');
+  });
+
   it('leaves out the parts the config turns off, and uses its texts', async () => {
     const cfg = config();
     Object.assign(cfg.documents.returnReceipt, {
@@ -309,5 +320,31 @@ describe('documents config', () => {
     assert.equal(data.documents.returnReceipt.enabled, true);
     assert.equal(data.documents.returnReceipt.paperSize, 'A4');
     assert.equal(CONFIG_TEMPLATES.base.config.documents.returnReceipt.paperSize, 'LETTER');
+  });
+});
+
+describe('the Google review link', () => {
+  const config = () => structuredClone(CONFIG_TEMPLATES['sri-lanka'].config);
+
+  it('is off by default, and shows the request and a clickable link when set', async () => {
+    const cfg = config();
+    assert.equal(parseTenantConfig(cfg).data.documents.returnReceipt.googleReviewUrl, null);
+    const plain = textOf(await renderReturnReceipt({ config: cfg, receipt: sampleReceipt(cfg) }, { compress: false }));
+    assert.ok(!plain.includes('Google review'));
+
+    cfg.documents.returnReceipt.googleReviewUrl = 'https://g.page/r/CShenaly123/review';
+    const pdf = await renderReturnReceipt({ config: cfg, receipt: sampleReceipt(cfg) }, { compress: false });
+    const text = textOf(pdf);
+    assert.ok(text.includes('Enjoyed your rental? Please leave us a Google review.'));
+    assert.ok(text.includes('g.page/r/CShenaly123/review'));
+    assert.ok(pdf.toString('latin1').includes('https://g.page/r/CShenaly123/review'), 'the link annotation');
+  });
+
+  it('takes only full web links', () => {
+    const cfg = config();
+    cfg.documents.returnReceipt.googleReviewUrl = 'g.page/r/CShenaly123/review';
+    const result = parseTenantConfig(cfg);
+    assert.equal(result.success, false);
+    assert.deepEqual(result.issues.map((issue) => issue.path), ['documents.returnReceipt.googleReviewUrl']);
   });
 });

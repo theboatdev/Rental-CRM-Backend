@@ -241,3 +241,77 @@ describe('fields', () => {
     ]);
   });
 });
+
+describe('fleet filters', () => {
+  const vehicleType = () => ({
+    key: 'vehicleType',
+    label: 'Vehicle type',
+    type: 'select',
+    options: [{ key: 'SUV', label: 'SUV' }, { key: 'SEDAN', label: 'Sedan' }]
+  });
+
+  it('offers every built-in filter by default, so existing tenants get them', () => {
+    const config = sriLanka();
+    delete config.modules.vehicles.filters;
+    const { success, data } = parseTenantConfig(config);
+    assert.equal(success, true);
+    assert.deepEqual(data.modules.vehicles.filters, {
+      builtIn: ['status', 'transmission', 'fuelType', 'ownership', 'make', 'documentAlerts'],
+      customFields: []
+    });
+  });
+
+  it('keeps a chosen subset and order of built-in filters', () => {
+    const config = sriLanka();
+    config.modules.vehicles.filters = { builtIn: ['make', 'status'] };
+    const { data } = parseTenantConfig(config);
+    assert.deepEqual(data.modules.vehicles.filters, { builtIn: ['make', 'status'], customFields: [] });
+  });
+
+  it('rejects unknown and repeated built-in filters', () => {
+    const unknown = sriLanka();
+    unknown.modules.vehicles.filters = { builtIn: ['status', 'seats'] };
+    assert.deepEqual(paths(unknown), ['modules.vehicles.filters.builtIn[1]']);
+
+    const repeated = sriLanka();
+    repeated.modules.vehicles.filters = { builtIn: ['status', 'status'] };
+    assert.deepEqual(paths(repeated), ['modules.vehicles.filters.builtIn']);
+  });
+
+  it('filters by choice-list and yes/no custom fields', () => {
+    const config = sriLanka();
+    config.fields.vehicles.custom = [vehicleType(), { key: 'childSeat', label: 'Child seat', type: 'boolean' }];
+    config.modules.vehicles.filters = { customFields: ['vehicleType', 'childSeat'] };
+    const { success, data } = parseTenantConfig(config);
+    assert.equal(success, true);
+    assert.deepEqual(data.modules.vehicles.filters.customFields, ['vehicleType', 'childSeat']);
+  });
+
+  it('rejects custom filters for missing, repeated or unfilterable fields', () => {
+    const config = sriLanka();
+    config.fields.vehicles.custom = [vehicleType(), { key: 'insuranceExpiry', label: 'Insurance expiry', type: 'date' }];
+    config.modules.vehicles.filters = { customFields: ['vehicleType', 'vehicleType', 'gone', 'insuranceExpiry'] };
+    assert.deepEqual(paths(config), [
+      'modules.vehicles.filters.customFields[1]',
+      'modules.vehicles.filters.customFields[2]',
+      'modules.vehicles.filters.customFields[3]'
+    ]);
+  });
+});
+
+describe('extra days pricing', () => {
+  it('charges extra days at a custom rate by default, and accepts the late-fee way', () => {
+    const config = sriLanka();
+    delete config.modules.rentals.extraDaysPricing;
+    const { data } = parseTenantConfig(config);
+    assert.equal(data.modules.rentals.extraDaysPricing, 'customRate');
+    assert.equal(data.modules.rentals.defaultLateFee, 0);
+
+    config.modules.rentals.extraDaysPricing = 'dailyRatePlusLateFee';
+    config.modules.rentals.defaultLateFee = 2500;
+    assert.equal(parseTenantConfig(config).success, true);
+    config.modules.rentals.extraDaysPricing = 'perHour';
+    config.modules.rentals.defaultLateFee = -1;
+    assert.deepEqual(paths(config).sort(), ['modules.rentals.defaultLateFee', 'modules.rentals.extraDaysPricing']);
+  });
+});

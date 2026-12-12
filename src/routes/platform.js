@@ -3,7 +3,7 @@ const { handle, handleFile } = require('./handle');
 const { getPlatformMeta } = require('../platform/meta');
 const { validateConfig } = require('../platform/service');
 const { parseTenantConfig } = require('../platform/config/schema');
-const { previewReturnReceipt } = require('../platform/documents/sample');
+const { previewReturnReceipt, previewBookingInvoice } = require('../platform/documents/sample');
 const { fetchLogo } = require('../platform/documents/images');
 const { invalid } = require('../platform/errors');
 const { requireDatabase } = require('../middleware/database');
@@ -28,7 +28,7 @@ const invalidJsonResult = (issues) => ({ valid: false, issues, changes: [], remo
  * `req.actor`. The rules (/meta, /config/validate) work without a database;
  * everything after them needs `platformDb` connected.
  */
-function createPlatformRouter({ service, tenantUsers, integrations, platformAuth, platformDb, loadLogo = fetchLogo }) {
+function createPlatformRouter({ service, tenantUsers, integrations, mailer, platformAuth, platformDb, loadLogo = fetchLogo }) {
   const router = express.Router();
   router.use(platformAuth);
 
@@ -51,6 +51,18 @@ function createPlatformRouter({ service, tenantUsers, integrations, platformAuth
       const parsed = parseTenantConfig(config);
       if (!parsed.success) throw invalid('Fix the config before previewing the receipt', parsed.issues);
       return previewReturnReceipt(parsed.data, { issuedBy: req.actor.name, logo: await loadLogo(parsed.data.branding.logoUrl) });
+    })
+  );
+
+  // The booking invoice of a sample booking under a draft config, as a PDF.
+  router.post(
+    '/documents/booking-invoice/preview',
+    handleFile(async (req) => {
+      const { config, syntaxIssues } = readConfigBody(req.body);
+      if (syntaxIssues) throw invalid('The config is not valid JSON', syntaxIssues);
+      const parsed = parseTenantConfig(config);
+      if (!parsed.success) throw invalid('Fix the config before previewing the invoice', parsed.issues);
+      return previewBookingInvoice(parsed.data, { logo: await loadLogo(parsed.data.branding.logoUrl) });
     })
   );
 
@@ -113,6 +125,13 @@ function createPlatformRouter({ service, tenantUsers, integrations, platformAuth
   router.get(whatsapp, handle((req) => integrations.getWhatsApp(req.params.tenantId)));
   router.put(whatsapp, handle((req) => integrations.setWhatsApp(req.params.tenantId, req.body, req.actor)));
   router.delete(whatsapp, handle((req) => integrations.removeWhatsApp(req.params.tenantId, req.actor)));
+
+  // The tenant's own SMTP server, which emails booking invoices. The password is never returned.
+  const smtp = '/tenants/:tenantId/integrations/smtp';
+  router.get(smtp, handle((req) => integrations.getSmtp(req.params.tenantId)));
+  router.put(smtp, handle((req) => integrations.setSmtp(req.params.tenantId, req.body, req.actor)));
+  router.delete(smtp, handle((req) => integrations.removeSmtp(req.params.tenantId, req.actor)));
+  router.post(`${smtp}/test`, handle((req) => integrations.testSmtp(req.params.tenantId, req.body, mailer)));
 
   router.get(
     '/audit',

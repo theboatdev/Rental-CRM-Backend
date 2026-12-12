@@ -1,3 +1,4 @@
+const { renderBookingInvoice, invoiceFilename } = require('./bookingInvoice');
 const { renderReturnReceipt, receiptFilename, formattersFor, rentalDetails, renterDetails, listLabel, PAYMENT_TYPE_LABELS } = require('./returnReceipt');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -33,10 +34,13 @@ function sampleReceipt(config, { now = new Date(), issuedBy = null } = {}) {
   const year = now.getUTCFullYear();
   const returnedAt = new Date(now.getTime() - 2 * 60 * 60 * 1000);
   const startDate = isoDay(new Date(now.getTime() - 5 * DAY_MS));
-  const endDate = isoDay(now);
+  // Booked for five days, returned a day late at a higher rate, so the preview shows an extra-days line.
+  const endDate = isoDay(new Date(now.getTime() - DAY_MS));
   const depositAmount = config.rules.defaultDepositAmount;
   const dailyRate = depositAmount > 0 ? Math.max(1, Math.round(depositAmount / 2)) : 100;
-  const totalAmount = dailyRate * 5;
+  const lateRate = Math.round(dailyRate * 1.25);
+  const extraPeriods = [{ kind: 'LATE_RETURN', from: isoDay(now), to: isoDay(now), days: 1, dailyRate: lateRate, extraCharge: lateRate }];
+  const totalAmount = dailyRate * 5 + lateRate;
   const advance = Math.round(totalAmount * 0.3);
   const method = config.lists.paymentMethods.find((item) => item.active)?.key ?? 'CASH';
   const points = config.modules.rentals.inspectionPoints;
@@ -76,6 +80,7 @@ function sampleReceipt(config, { now = new Date(), issuedBy = null } = {}) {
     totalDays: 5,
     dailyRate,
     totalAmount,
+    extraPeriods,
     depositAmount,
     paidAmount: totalAmount,
     depositRefunded: depositAmount > 0,
@@ -103,4 +108,37 @@ async function previewReturnReceipt(config, { issuedBy = null, logo = null } = {
   return { filename: `preview-${receiptFilename(receipt.code)}`, contentType: 'application/pdf', body: await renderReturnReceipt({ config, receipt, logo }) };
 }
 
-module.exports = { sampleReceipt, previewReturnReceipt };
+/** A sample booking for `config`: five days from next week, with a 30% advance paid. */
+function sampleInvoice(config, { now = new Date() } = {}) {
+  const prefixes = config.rules.codePrefixes;
+  const depositAmount = config.rules.defaultDepositAmount;
+  const dailyRate = depositAmount > 0 ? Math.max(1, Math.round(depositAmount / 2)) : 100;
+  const totalAmount = dailyRate * 5;
+  return {
+    code: `${prefixes.booking}-${now.getUTCFullYear()}-0043`,
+    renter: {
+      fullName: 'Sample Renter',
+      profileId: `${prefixes.renter}-0146`,
+      phone: '+94 77 123 4567',
+      details: renterDetails(config, { email: 'renter@example.com', address: '12 Sample Road', country: 'Sri Lanka' })
+    },
+    vehicle: { make: 'Toyota', model: 'Aqua', year: 2021 },
+    startDate: isoDay(new Date(now.getTime() + 7 * DAY_MS)),
+    endDate: isoDay(new Date(now.getTime() + 11 * DAY_MS)),
+    totalDays: 5,
+    billableDays: null,
+    dailyRate,
+    totalAmount,
+    depositAmount,
+    paidAmount: Math.round(totalAmount * 0.3),
+    issuedAt: now
+  };
+}
+
+/** The booking invoice of a sample booking, for previewing a config. */
+async function previewBookingInvoice(config, { logo = null } = {}) {
+  const invoice = sampleInvoice(config);
+  return { filename: `preview-${invoiceFilename(invoice.code)}`, contentType: 'application/pdf', body: await renderBookingInvoice({ config, invoice, logo }) };
+}
+
+module.exports = { sampleReceipt, previewReturnReceipt, sampleInvoice, previewBookingInvoice };

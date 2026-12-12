@@ -49,8 +49,8 @@ Module settings:
 
 | Module | Settings |
 |---|---|
-| `vehicles` | `serviceIntervalKm`: drives service-due warnings; `thirdPartyVehicles` (default off): mark vehicles as owned or supplier-sourced, record what the tenant pays the supplier on each third-party vehicle, capture a supplier rental cost on those bookings, and break profit into gross and net; `supplierCostBases` (default all of `DAILY`, `MONTHLY`, `FIXED`): which supplier cost bases staff may pick — DAILY = amount × billable days per booking, FIXED = flat amount per booking (both pre-fill the booking's supplier cost, which staff may override), MONTHLY = a lease accrued over the contract dates (pro-rated by days in each month) in supplier costs whether rented or not; `supplierCostDefaultBasis` (default `DAILY`, must be in `supplierCostBases`) |
-| `rentals` | `inspectionPoints` (the checklist, with a photo per point), `requirePickupInspection`, `requireDropInspection` (every point checked; photos stay optional), `reservationMode` (`specificVehicle` = registration required at booking; `vehicleClass` = hold by make/model and assign a plate later; `both` = staff choose per booking). Default `specificVehicle`. Check-in always needs a concrete vehicle. `hideBookingPricingWithoutFinancials` (default off): roles without `financials:view` no longer see booking prices (rate, total, deposit, supplier cost, outstanding balance) or vehicle rates; payment ledger amounts stay visible. |
+| `vehicles` | `serviceIntervalKm`: drives service-due warnings; `thirdPartyVehicles` (default off): mark vehicles as owned or supplier-sourced, record what the tenant pays the supplier on each third-party vehicle, capture a supplier rental cost on those bookings, and break profit into gross and net; `supplierCostBases` (default all of `DAILY`, `MONTHLY`, `FIXED`): which supplier cost bases staff may pick — DAILY = amount × billable days per booking, FIXED = flat amount per booking (both pre-fill the booking's supplier cost, which staff may override), MONTHLY = a lease accrued over the contract dates (pro-rated by days in each month) in supplier costs whether rented or not; `supplierCostDefaultBasis` (default `DAILY`, must be in `supplierCostBases`); `filters`: the fleet tab's filters (its search bar, by plate or make and model, is always there) — `builtIn` (default all, in this order: `status`, `transmission`, `fuelType`, `ownership`, `make`, `documentAlerts`) lists the filters shown and their order, `customFields` (default none) lists vehicle custom fields of type `select` or `boolean` to filter by. The tenant app hides a filter that can't apply: transmission or fuel when that field is off, ownership unless `thirdPartyVehicles` is on, make when the fleet has one make, document alerts without `lists.vehicleDocumentTypes`, and inactive custom fields |
+| `rentals` | `inspectionPoints` (the checklist, with a photo per point), `requirePickupInspection`, `requireDropInspection` (every point checked; photos stay optional), `reservationMode` (`specificVehicle` = registration required at booking; `vehicleClass` = hold by make/model and assign a plate later; `both` = staff choose per booking). Default `specificVehicle`. Check-in always needs a concrete vehicle. `hideBookingPricingWithoutFinancials` (default off): roles without `financials:view` no longer see booking prices (rate, total, deposit, supplier cost, outstanding balance) or vehicle rates; payment ledger amounts stay visible. `extraDaysPricing`: how days added after booking (extending an active rental, returning late) are charged — `customRate` (default) at a rate staff choose, pre-filled with the daily rate; `dailyRatePlusLateFee` always at the daily rate, and a late return can also carry a one-off late fee, pre-filled with `defaultLateFee` (default 0, no fee). |
 | `costs` | `requireBillUpload`: a cost can't be logged without its scanned bill |
 | `whatsappDigest` | `cron` (5 fields, in the tenant's timezone), `recipients` (E.164). Sending also needs the tenant's WhatsApp connection, set on its page in the admin dashboard |
 | `guestPortal` | `residentTypes` (who can self-register), `requireDocumentUpload` (online bookings need a scan of every document, and the ones the renter type requires) |
@@ -66,6 +66,7 @@ The schema rejects a config that is internally inconsistent:
 - **Tourist permit keys.** `rules.touristPermitDocumentKeys` must reference keys that exist in `lists.documentTypes`.
 - **Unique keys.** Keys in each list must be unique.
 - **Currencies.** `locale.secondaryCurrency` must differ from `locale.currency`.
+- **Fleet filters.** Each key in `modules.vehicles.filters.customFields` must be a `select` or `boolean` field in `fields.vehicles.custom`, listed once. Turn the filter off before removing the field or changing its type.
 
 ## List keys
 
@@ -177,6 +178,8 @@ Configs published before fields were configurable have no `fields`. The backend 
 | `showCustomFields` | `true` | The rental's custom fields and notes. File fields show as "Attached" |
 | `showSignatures` | `true` | Signature lines for the renter and the business |
 | `footer` | `Thank you for renting with {businessName}.` | Terms or a thank-you at the end; `""` for none |
+| `googleReviewUrl` | `null` | The business's Google review page, a full `https://` link. When set, the receipt ends with `googleReviewText` and the link, clickable in the PDF |
+| `googleReviewText` | `Enjoyed your rental? Please leave us a Google review.` | The request printed above the review link |
 | `paperSize` | `A4` (the base template: `LETTER`) | `A4` or `LETTER` |
 
 `returnStatement` and `footer` can use these placeholders, and no other `{names}`: `{businessName}`, `{renterName}`, `{vehicle}` (make and model), `{plateNumber}`, `{rentalCode}` and `{returnDate}`. `GET /api/platform/meta` lists them as `documentPlaceholders`.
@@ -190,9 +193,32 @@ The receipt also uses `branding` (name, tagline, logo, colour, support phone and
 
 The config editor's **Documents** tab edits these settings and previews the receipt of a sample rental (`POST /api/platform/documents/return-receipt/preview`).
 
+### Booking invoice
+
+`documents.bookingInvoice` sets up the **booking invoice**: a PDF emailed to the renter when staff place a booking (`POST /api/v1/rentals`). It shows the booking, the full booking amount (rental plus deposit), any advance paid, and the amount still to be paid. It names the vehicle by make and model only, **never by plate**. It is off by default, and configs published before it existed read as off.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `autoEmail` | `false` | On: email the invoice when staff place a booking |
+| `title` | `Booking invoice` | The PDF's title |
+| `issuerDetails` | `[]` | Up to 6 lines under the business name |
+| `emailSubject` | `Your booking {bookingCode} with {businessName}` | The email's subject |
+| `emailBody` | A short greeting with the dates and amounts | The email's plain-text message; the PDF is attached |
+| `footer` | `Thank you for booking with {businessName}.` | Text at the end of the PDF; `""` for none |
+| `paperSize` | `A4` | `A4` or `LETTER` |
+
+`emailSubject`, `emailBody` and `footer` can use `{businessName}`, `{renterName}`, `{vehicle}`, `{bookingCode}`, `{startDate}`, `{endDate}`, `{totalAmount}` (the full booking amount) and `{amountDue}` (what's left to pay). There is no `{plateNumber}`, and the config is rejected if a text uses it.
+
+- **Sending.** Mail goes through the tenant's own SMTP server, which a super admin sets on the tenant's page in the admin dashboard (`email.smtp` in `tenant_secrets`, see [platform-architecture.md](platform-architecture.md)).
+- **When it's skipped.** No email is sent when `autoEmail` is off, SMTP isn't connected, or the renter has no email. Online portal bookings are never emailed.
+- **Never fails a booking.** After the booking is saved, the API waits up to 8 seconds for the email and returns the outcome as `invoiceEmail` in the `POST /api/v1/rentals` response: `sent`, `skipped` (with the reason), `failed` (with the server's error), or `sending` if it's still going (it then finishes in the background). It is `null` when `autoEmail` is off. The tenant app shows it as a notification after booking.
+- **Audit.** The tenant's audit log records `rental.invoice_emailed`, `rental.invoice_email_skipped` or `rental.invoice_email_failed`.
+
+The **Documents** tab edits these settings and previews a sample booking's invoice (`POST /api/platform/documents/booking-invoice/preview`).
+
 ## What does not belong in config
 
-- **Secrets.** API tokens, such as for the WhatsApp Cloud API, go in `tenant_secrets` in the platform DB, encrypted. Config is visible to the tenant app and to every super admin.
+- **Secrets.** API tokens and passwords, such as for the WhatsApp Cloud API or SMTP, go in `tenant_secrets` in the platform DB, encrypted. Config is visible to the tenant app and to every super admin.
 - **Per-record data.** Vehicle rates and deposits live on the records; config only holds defaults such as `defaultDepositAmount`.
 - **Permissions.** Roles live in the tenant DB and are managed by the tenant admin. See [rbac.md](rbac.md).
 

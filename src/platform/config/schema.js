@@ -3,11 +3,16 @@ const { MODULES, MODULE_KEYS, TAB_MODULE_KEYS } = require('./modules');
 const { formatPath } = require('./path');
 const { FINANCIAL_FIELDS, BOOKING_PRICING_FIELDS } = require('../rbac/financialFields');
 const { BUILT_IN_FIELDS, FIELD_SECTIONS } = require('./fields');
-const { RETURN_RECEIPT_DEFAULTS, RETURN_RECEIPT_PLACEHOLDERS, unknownPlaceholders } = require('./documents');
+const { RETURN_RECEIPT_DEFAULTS, RETURN_RECEIPT_PLACEHOLDERS, BOOKING_INVOICE_DEFAULTS, BOOKING_INVOICE_PLACEHOLDERS, unknownPlaceholders } = require('./documents');
 const { SUPPLIER_COST_BASES } = require('../../models/tenant/enums');
 
 const CONFIG_SCHEMA_VERSION = 1;
 const RESIDENT_TYPES = ['local', 'tourist'];
+/** How extra days (extensions, late returns) are charged: see modules.rentals.extraDaysPricing. */
+const EXTRA_DAYS_PRICING = ['customRate', 'dailyRatePlusLateFee'];
+/** Filters the tenant app's fleet tab can offer, in their default order. */
+const VEHICLE_FILTERS = ['status', 'transmission', 'fuelType', 'ownership', 'make', 'documentAlerts'];
+/** Filters the tenant app's Renters page can offer, in their default order. */
 const RENTER_FILTERS = ['nationality', 'active', 'inactive', 'currentlyHired', 'repeatClients', 'outstandingBalance', 'depositHeld'];
 
 // ---------------------------------------------------------------------------
@@ -124,8 +129,22 @@ const ModulesSchema = z.strictObject({
      * When on (default): each vehicle must have a daily rate; bookings may
      * override it. When off: the rate is entered on each booking instead.
      */
-    rateOnVehicle: z.boolean().default(true)
+    rateOnVehicle: z.boolean().default(true),
+    /**
+     * The fleet tab's filters (the search bar is always there). `builtIn`
+     * lists the platform's filters to show, in order; `customFields` lists
+     * vehicle custom fields of type select or boolean to filter by.
+     */
+    filters: z
+      .strictObject({
+        builtIn: z.array(z.enum(VEHICLE_FILTERS)).default([...VEHICLE_FILTERS]),
+        customFields: z.array(z.string()).max(20).default([])
+      })
+      .prefault({})
   }).superRefine((vehicles, ctx) => {
+    if (new Set(vehicles.filters.builtIn).size !== vehicles.filters.builtIn.length) {
+      ctx.addIssue({ code: 'custom', path: ['filters', 'builtIn'], message: 'Each filter may only be listed once' });
+    }
     if (new Set(vehicles.supplierCostBases).size !== vehicles.supplierCostBases.length) {
       ctx.addIssue({ code: 'custom', path: ['supplierCostBases'], message: 'Each basis may only be listed once' });
     }
@@ -164,7 +183,16 @@ const ModulesSchema = z.strictObject({
      * or vehicle rates. Payment ledger amounts stay visible so staff can still
      * collect money. Default off.
      */
-    hideBookingPricingWithoutFinancials: z.boolean().default(false)
+    hideBookingPricingWithoutFinancials: z.boolean().default(false),
+    /**
+     * How days added after booking (extensions and late returns) are charged:
+     * - customRate: at a rate staff choose for them (the daily rate by default)
+     * - dailyRatePlusLateFee: always at the daily rate, and a late return can
+     *   also carry a one-off late fee (defaultLateFee pre-filled)
+     */
+    extraDaysPricing: z.enum(EXTRA_DAYS_PRICING).default('customRate'),
+    /** dailyRatePlusLateFee: the late fee suggested on a late return; 0 = none. */
+    defaultLateFee: z.number().min(0).default(0)
   }),
   calendar: z.strictObject({ ...enabled }),
   payments: z.strictObject({ ...enabled }),
@@ -329,19 +357,28 @@ const DEFAULT_FIELDS = FieldsSchema.parse(undefined);
 
 // Documents: what the PDFs the tenant app issues contain (./documents.js).
 
-/** Text that may use the return receipt's placeholders, and no other `{names}`. */
-const placeholderText = (min, max) =>
+/** Text that may use `placeholders` (default: the return receipt's), and no other `{names}`. */
+const placeholderText = (min, max, placeholders = RETURN_RECEIPT_PLACEHOLDERS) =>
   z
     .string()
     .trim()
     .min(min)
     .max(max)
     .superRefine((text, ctx) => {
-      for (const name of unknownPlaceholders(text)) {
-        const known = RETURN_RECEIPT_PLACEHOLDERS.map((p) => `{${p.key}}`).join(', ');
+      for (const name of unknownPlaceholders(text, placeholders)) {
+        const known = placeholders.map((p) => `{${p.key}}`).join(', ');
         ctx.addIssue({ code: 'custom', message: `{${name}} isn't a placeholder. Use ${known}` });
       }
     });
+
+/** A full http(s) link, such as a Google review page. */
+const isWebLink = (value) => {
+  try {
+    return ['https:', 'http:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+};
 
 const ReturnReceiptSchema = z
   .strictObject({
@@ -363,11 +400,43 @@ const ReturnReceiptSchema = z
     showSignatures: z.boolean().default(true),
     /** Terms or a thank-you, at the end. */
     footer: placeholderText(0, 600).default(RETURN_RECEIPT_DEFAULTS.footer),
+    /** The business's Google review page, linked at the end of the receipt. Null = no review link. */
+    googleReviewUrl: z
+      .string()
+      .trim()
+      .max(500)
+      .refine(isWebLink, { error: 'Use the full link, starting with https://' })
+      .nullable()
+      .default(null),
+    /** The line asking for a review, above the link. */
+    googleReviewText: z.string().trim().min(1).max(160).default(RETURN_RECEIPT_DEFAULTS.googleReviewText),
     paperSize: z.enum(['A4', 'LETTER']).default('A4')
   })
   .prefault({});
 
-const DocumentsSchema = z.strictObject({ returnReceipt: ReturnReceiptSchema }).prefault({});
+const bookingInvoiceText = (min, max) => placeholderText(min, max, BOOKING_INVOICE_PLACEHOLDERS);
+
+const BookingInvoiceSchema = z
+  .strictObject({
+    /**
+     * Emails the booking invoice (PDF) to the renter when staff place a
+     * booking. Needs the renter's email and the tenant's SMTP connection
+     * (integrations); without either the booking goes ahead and nothing is sent.
+     */
+    autoEmail: z.boolean().default(false),
+    title: z.string().trim().min(1).max(60).default(BOOKING_INVOICE_DEFAULTS.title),
+    /** Lines printed under the business name: address, registration or tax number. */
+    issuerDetails: z.array(z.string().trim().min(1).max(120)).max(6).default([]),
+    emailSubject: bookingInvoiceText(1, 150).default(BOOKING_INVOICE_DEFAULTS.emailSubject),
+    /** Plain text; the invoice is attached as a PDF. */
+    emailBody: bookingInvoiceText(1, 2000).default(BOOKING_INVOICE_DEFAULTS.emailBody),
+    /** Terms or a thank-you, at the end of the PDF. */
+    footer: bookingInvoiceText(0, 600).default(BOOKING_INVOICE_DEFAULTS.footer),
+    paperSize: z.enum(['A4', 'LETTER']).default('A4')
+  })
+  .prefault({});
+
+const DocumentsSchema = z.strictObject({ returnReceipt: ReturnReceiptSchema, bookingInvoice: BookingInvoiceSchema }).prefault({});
 
 /** `documents` with every setting at its default. */
 const DEFAULT_DOCUMENTS = DocumentsSchema.parse(undefined);
@@ -437,6 +506,19 @@ const TenantConfigSchema = z
       }
     });
 
+    const vehicleFields = new Map(config.fields.vehicles.custom.map((field) => [field.key, field]));
+    const filterKeys = new Set();
+    config.modules.vehicles.filters.customFields.forEach((key, index) => {
+      const path = ['modules', 'vehicles', 'filters', 'customFields', index];
+      const field = vehicleFields.get(key);
+      if (filterKeys.has(key)) ctx.addIssue({ code: 'custom', message: `"${key}" appears more than once`, path });
+      else if (!field) ctx.addIssue({ code: 'custom', message: `"${key}" is not a custom field in fields.vehicles`, path });
+      else if (field.type !== 'select' && field.type !== 'boolean') {
+        ctx.addIssue({ code: 'custom', message: `"${field.label}" can't be a filter: only choice-list and yes/no fields can`, path });
+      }
+      filterKeys.add(key);
+    });
+
     if (config.locale.secondaryCurrency === config.locale.currency) {
       ctx.addIssue({
         code: 'custom',
@@ -478,6 +560,8 @@ function getTenantConfigJsonSchema() {
 module.exports = {
   CONFIG_SCHEMA_VERSION,
   RESIDENT_TYPES,
+  VEHICLE_FILTERS,
+  EXTRA_DAYS_PRICING,
   RENTER_FILTERS,
   LIST_KEY_PATTERN,
   CUSTOM_FIELD_TYPES,

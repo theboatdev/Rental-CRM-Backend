@@ -105,6 +105,15 @@ function createReceipts({ loadLogo = fetchLogo } = {}) {
         billableDays: rental.billableDays ?? null,
         dailyRate: rental.dailyRate,
         totalAmount: rental.totalAmount,
+        extraPeriods: (rental.extraPeriods ?? []).map((p) => ({
+          kind: p.kind,
+          from: dateString(p.from),
+          to: dateString(p.to),
+          days: p.days,
+          dailyRate: p.dailyRate,
+          extraCharge: p.extraCharge,
+          lateFee: p.lateFee ?? 0
+        })),
         depositAmount: rental.depositAmount,
         paidAmount: rental.paidAmount ?? 0,
         depositRefunded: rental.depositRefunded ?? false,

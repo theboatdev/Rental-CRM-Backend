@@ -10,6 +10,7 @@ const { createCosts } = require('../tenant/costs');
 const { createDashboard } = require('../tenant/dashboard');
 const { createUploads, UPLOAD_PERMISSIONS } = require('../tenant/files');
 const { createReceipts } = require('../tenant/receipts');
+const { createBookingInvoices } = require('../tenant/bookingInvoice');
 
 /** `requireModule` then `requirePermission`, so a disabled module is a 404 before permissions are checked. */
 const guard = (moduleKey, permission) => [requireModule(moduleKey), requirePermission(permission)];
@@ -18,11 +19,12 @@ const guard = (moduleKey, permission) => [requireModule(moduleKey), requirePermi
  * The day-to-day operations routes of the tenant API, registered on its
  * router (after the tenant chain). `digests` sends the WhatsApp digest (src/platform/digests.js).
  */
-function registerOperationRoutes(router, { platformDb, digests, loadLogo }) {
+function registerOperationRoutes(router, { platformDb, digests, integrations, mailer, loadLogo }) {
   const vehicles = createVehicles({ platformDb });
   const renters = createRenters({ platformDb });
   const suppliers = createSuppliers();
-  const rentals = createRentals({ platformDb });
+  const bookingInvoices = createBookingInvoices({ integrations, mailer, ...(loadLogo ? { loadLogo } : {}) });
+  const rentals = createRentals({ platformDb, bookingInvoices });
   const payments = createPayments({ platformDb });
   const costs = createCosts({ platformDb });
   const dashboard = createDashboard();
@@ -76,6 +78,8 @@ function registerOperationRoutes(router, { platformDb, digests, loadLogo }) {
   router.patch('/rentals/:id', guard('rentals', 'rentals:create'), handle((req) => rentals.updateRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/assign-vehicle', guard('rentals', 'rentals:create'), handle((req) => rentals.assignVehicle(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/check-in', guard('rentals', 'rentals:checkin'), handle((req) => rentals.checkIn(contextOf(req), req.params.id, req.body)));
+  // Extends an active rental to a later return date; the added days are charged at their own rate.
+  router.post('/rentals/:id/extend', guard('rentals', 'rentals:create'), handle((req) => rentals.extendRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/return', guard('rentals', 'rentals:return'), handle((req) => rentals.returnRental(contextOf(req), req.params.id, req.body)));
   router.post('/rentals/:id/cancel', guard('rentals', 'rentals:cancel'), handle((req) => rentals.cancel(contextOf(req), req.params.id)));
   // Confirms the full amount was paid after the hand-over (at the hand-over, check-in takes confirmFullPayment).
