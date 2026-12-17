@@ -102,6 +102,8 @@ async function book(vehicle, renter, overrides = {}) {
     renterId: renter.id,
     startDate: TODAY,
     endDate: addDays(TODAY, 3),
+    // The booking form always sends the deposit (vehicles no longer default it); these tests keep using the vehicle's figure.
+    depositAmount: vehicle.depositAmount,
     ...overrides
   });
 }
@@ -640,5 +642,155 @@ describe('billableDays endpoints', () => {
     const bad = await staff('PATCH', `/rentals/${created.id}`, { billableDays: 'two' });
     assert.equal(bad.status, 422);
     assert.ok(bad.body.error.issues.some((i) => i.path === 'billableDays'), JSON.stringify(bad.body));
+  });
+});
+
+describe('supplier payments: outstanding and history', () => {
+  let supplier;
+  let daily;
+  let monthly;
+  let completed;
+  const leaseStart = addDays(TODAY, -40);
+  const account = async (caller = owner) => {
+    const res = await caller('GET', `/suppliers/${supplier.id}/payments`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+
+  before(async () => {
+    await publish((config) => {
+      config.modules.vehicles.thirdPartyVehicles = true;
+      config.modules.suppliers.enabled = true;
+      if (!config.navigation.some((item) => item.module === 'suppliers')) config.navigation.push({ module: 'suppliers', label: 'Suppliers' });
+    });
+    supplier = (await owner('POST', '/suppliers', { name: 'Lanka Fleet Partners', phone: '+94 11 222 3333' })).body;
+    daily = await addVehicle({ dailyRate: 10000, depositAmount: 0, supplierId: supplier.id, supplierCost: { basis: 'DAILY', amount: 3000 } });
+    monthly = await addVehicle({ dailyRate: 10000, depositAmount: 0, supplierId: supplier.id, supplierCost: { basis: 'MONTHLY', amount: 31000, startDate: leaseStart } });
+    const renter = await addRenter();
+    completed = (await book(daily, renter, { pickup: { checkedPoints: points } })).body; // 4 days × 3000
+    assert.equal((await staff('POST', `/rentals/${completed.id}/return`, { checkedPoints: points, odometer: daily.mileage + 50 })).status, 200);
+    await book(daily, renter, { startDate: addDays(TODAY, 20), endDate: addDays(TODAY, 21) }); // reserved: not owed yet
+  });
+
+  it('counts completed bookings and accrued leases as owed, not open bookings', async () => {
+    const lease = leaseAccrual(31000, toDate(leaseStart), toDate(TODAY));
+    const body = await account();
+    assert.deepEqual(body.owed.map((i) => [i.kind, i.amount]), [['LEASE', lease], ['RENTAL', 12000]]);
+    assert.equal(body.owed[0].vehicle.id, monthly.id);
+    assert.equal(body.owed[1].rental.code, completed.code);
+    assert.deepEqual(body.summary, { totalOwed: Math.round((lease + 12000) * 100) / 100, totalPaid: 0, outstanding: Math.round((lease + 12000) * 100) / 100, credit: 0 });
+    assert.deepEqual(body.payments, []);
+  });
+
+  it('records lump-sum payments that reduce the outstanding amount, and voids them', async () => {
+    assert.equal((await staff('POST', `/suppliers/${supplier.id}/payments`, { amount: 100, method: 'CASH' })).status, 403);
+    assert.equal((await owner('POST', `/suppliers/${supplier.id}/payments`, { amount: 100, method: 'CASH', paidAt: addDays(TODAY, 1) })).status, 422);
+    assert.equal((await owner('POST', `/suppliers/${supplier.id}/payments`, { amount: 0, method: 'CASH' })).status, 422);
+
+    const paid = await owner('POST', `/suppliers/${supplier.id}/payments`, { amount: 10000, method: 'BANK_TRANSFER', transactionReference: 'TRX-1', paidAt: addDays(TODAY, -1) });
+    assert.equal(paid.status, 201, JSON.stringify(paid.body));
+    assert.match(paid.body.paymentNumber, /^SPAY-\d{4}-\d{4}$/);
+    assert.equal(paid.body.paidAt, addDays(TODAY, -1));
+    assert.equal(paid.body.recordedBy.id, 'user_owner');
+
+    const after = await account(staff); // staff can see, not pay
+    assert.equal(after.summary.totalPaid, 10000);
+    assert.equal(after.summary.outstanding, Math.round((after.summary.totalOwed - 10000) * 100) / 100);
+    assert.equal(after.payments[0].transactionReference, 'TRX-1');
+
+    const voided = await owner('POST', `/suppliers/${supplier.id}/payments/${paid.body.id}/void`, { reason: 'Wrong account' });
+    assert.equal(voided.status, 200, JSON.stringify(voided.body));
+    assert.equal(voided.body.voided, true);
+    assert.equal((await owner('POST', `/suppliers/${supplier.id}/payments/${paid.body.id}/void`, { reason: 'Again' })).status, 409);
+    const reset = await account();
+    assert.equal(reset.summary.totalPaid, 0);
+    assert.equal(reset.payments[0].voidReason, 'Wrong account');
+  });
+
+  it('shows a payment beyond what is owed as credit', async () => {
+    const { summary } = await account();
+    assert.equal((await owner('POST', `/suppliers/${supplier.id}/payments`, { amount: summary.totalOwed + 500, method: 'CASH' })).status, 201);
+    const body = await account();
+    assert.equal(body.summary.outstanding, 0);
+    assert.equal(body.summary.credit, 500);
+  });
+
+  it('hides supplier balances from callers without financials:view when booking pricing is hidden', async () => {
+    await publish((config) => {
+      config.modules.rentals.hideBookingPricingWithoutFinancials = true;
+    });
+    try {
+      assert.equal((await staff('GET', `/suppliers/${supplier.id}/payments`)).status, 403);
+      assert.equal((await owner('GET', `/suppliers/${supplier.id}/payments`)).status, 200);
+    } finally {
+      await publish((config) => {
+        config.modules.rentals.hideBookingPricingWithoutFinancials = false;
+      });
+    }
+  });
+});
+
+describe('finance export', () => {
+  const download = async (user, search) => {
+    const res = await fetch(`${baseUrl}/api/v1/finance/export${search}`, { headers: { 'x-test-user': user, 'x-test-org': ORG } });
+    return { status: res.status, headers: res.headers, buffer: Buffer.from(await res.arrayBuffer()) };
+  };
+
+  it('needs financials:view and a valid range', async () => {
+    assert.equal((await download('user_staff', `?from=${TODAY}&to=${TODAY}`)).status, 403);
+    assert.equal((await download('user_owner', '?from=2026-13-01&to=2026-01-01')).status, 422);
+    assert.equal((await download('user_owner', `?from=${TODAY}&to=${addDays(TODAY, -1)}`)).status, 422);
+  });
+
+  it('exports every money record with totals that add up', async () => {
+    const vehicle = await addVehicle({ dailyRate: 5000, depositAmount: 10000 });
+    const renter = await addRenter();
+    const booked = (await book(vehicle, renter, { advance: { amount: 7000, method: 'CASH' }, pickup: { checkedPoints: points } })).body;
+    await owner('POST', '/costs', { vehicleId: vehicle.id, category: 'TIRE_REPLACEMENT', title: 'Export tyres', amount: 8000 });
+
+    const from = addDays(TODAY, -60);
+    const res = await download('user_owner', `?from=${from}&to=${TODAY}`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    assert.match(res.headers.get('content-disposition'), new RegExp(`finance-${from}-to-${TODAY}\\.xlsx`));
+
+    const ExcelJS = require('exceljs');
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(res.buffer);
+    const names = workbook.worksheets.map((s) => s.name);
+    for (const name of ['Summary', 'Vehicle P&L', 'Bookings', 'Payments', 'Costs', 'Supplier costs', 'Supplier summary', 'Supplier payments']) {
+      assert.ok(names.includes(name), `missing ${name} in ${names}`);
+    }
+    const rows = (name) => {
+      const sheet = workbook.getWorksheet(name);
+      const headers = sheet.getRow(1).values;
+      const out = [];
+      sheet.eachRow((row, i) => {
+        if (i > 1) out.push(Object.fromEntries(headers.map((h, c) => [h, row.getCell(c).value]).filter(([h]) => h)));
+      });
+      return out;
+    };
+    const summaryValue = (label) => {
+      let value;
+      workbook.getWorksheet('Summary').eachRow((row) => {
+        if (row.getCell(1).value === label) value = row.getCell(2).value;
+      });
+      return value;
+    };
+
+    const bookingRows = rows('Bookings');
+    const mine = bookingRows.find((r) => r.Code === booked.code);
+    assert.equal(mine['Total (LKR)'], 20000);
+    assert.equal(mine['Deposit (LKR)'], 10000);
+    assert.equal(mine['Paid (LKR)'], 7000);
+    assert.equal(mine['Balance (LKR)'], 23000);
+    const countedRevenue = bookingRows.filter((r) => r['Counted in revenue'] === 'Yes').reduce((sum, r) => sum + r['Total (LKR)'], 0);
+    assert.equal(summaryValue('Revenue'), countedRevenue);
+    const vehicleRevenue = rows('Vehicle P&L').reduce((sum, r) => sum + r['Revenue (LKR)'], 0);
+    assert.equal(vehicleRevenue, countedRevenue);
+
+    assert.ok(rows('Payments').some((p) => p['Booking'] === booked.code && p['Amount (LKR)'] === 7000 && p.Type === 'ADVANCE'));
+    assert.ok(rows('Costs').some((c) => c.Title === 'Export tyres' && c['Amount (LKR)'] === 8000));
+    assert.ok(rows('Supplier payments').length >= 1); // from the supplier payments tests above
   });
 });

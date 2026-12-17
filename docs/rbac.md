@@ -104,6 +104,7 @@ Team and role changes are recorded in the tenant's `audit_logs`, readable with `
   - `hideFinancialFields` strips them from every tenant response, at any depth. The field names are listed in `src/platform/rbac/financialFields.js`: `revenue`, `totalRevenue`, `operatingCosts`, `supplierCosts`, `profit`, `grossProfit`, `netProfit`, `margin`, `profitMargin`, `roi`.
   - Handlers that return such figures must use those names. Raw amounts a role works with, like a rental total or a cost entry, aren't filtered by default.
   - When `modules.rentals.hideBookingPricingWithoutFinancials` is on, booking price fields are stripped too for callers without `financials:view`: `dailyRate`, `secondaryDailyRate`, `totalAmount`, `depositAmount`, `supplierRentalCost`, a vehicle's `supplierCost` terms, the supplier dossier's `supplierCostsTotal` / `supplierHireCostsTotal` / `supplierLeaseCostsTotal`, `balance`. `supplierHireCosts` and `supplierLeaseCosts` (metrics) are financial fields like `supplierCosts`. Payment ledger amounts (`amount`, `paidAmount`) stay visible so staff can still collect money.
+  - Supplier payments (`GET /suppliers/:id/payments`: what the supplier is owed, paid and outstanding, and the payment history) need `suppliers:read`; recording or voiding one needs `suppliers:pay`. When `hideBookingPricingWithoutFinancials` is on, all of them also need `financials:view` (403 otherwise).
 
 ## Super admins are separate
 

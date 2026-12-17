@@ -35,7 +35,10 @@ const todayIn = (timeZone, now = new Date()) =>
 const DateStringSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, { error: 'Use the YYYY-MM-DD format' })
-  .refine((value) => dateString(toDate(value)) === value, { error: 'Not a real date' });
+  .refine((value) => {
+    const date = toDate(value);
+    return !Number.isNaN(date.getTime()) && dateString(date) === value; // an impossible month is an Invalid Date, not an error
+  }, { error: 'Not a real date' });
 
 const IdSchema = z.string().refine(isObjectIdOrHexString, { error: 'Unknown id' });
 

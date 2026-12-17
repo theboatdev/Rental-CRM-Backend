@@ -90,7 +90,7 @@
     "defaultDepositAmount": 25000,
     "minRentalDays": 1,
     "touristPermitDocumentKeys": ["IDP", "DMT_PERMIT"],
-    "codePrefixes": { "rental": "RNT", "booking": "BK", "receipt": "RCPT", "advance": "ADV", "renter": "CL", "supplier": "SUP" }
+    "codePrefixes": { "rental": "RNT", "booking": "BK", "receipt": "RCPT", "advance": "ADV", "renter": "CL", "supplier": "SUP", "supplierPayment": "SPAY" }
   },
   "limits": { "maxVehicles": 25, "maxUsers": 5, "storageGb": 5 }
 }

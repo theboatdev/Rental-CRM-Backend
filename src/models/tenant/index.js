@@ -9,6 +9,7 @@ const TENANT_SCHEMAS = {
   Vehicle: require('./Vehicle'),
   Renter: require('./Renter'),
   Supplier: require('./Supplier'),
+  SupplierPayment: require('./SupplierPayment'),
   Rental: require('./Rental'),
   Payment: require('./Payment'),
   VehicleCost: require('./VehicleCost'),

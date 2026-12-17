@@ -430,7 +430,8 @@ async function bookWithin(ctx, session, data, { source = 'COUNTER' } = {}) {
   if (dailyRate == null) {
     throw invalid('Enter the daily rate for this booking', [{ path: 'dailyRate', message: 'Required' }]);
   }
-  const depositAmount = data.depositAmount ?? vehicle.depositAmount;
+  // The deposit is set per booking; vehicles no longer carry their own, so it defaults to the workspace rule.
+  const depositAmount = data.depositAmount ?? ctx.config.rules.defaultDepositAmount;
   const supplier = supplierCostFor(ctx, vehicle, data.supplierRentalCost, totalDays);
   const code = await nextCode(ctx, { prefix: ctx.config.rules.codePrefixes.booking, sequence: 'booking', year: today.slice(0, 4), session });
   const [created] = await ctx.models.Rental.create(
@@ -492,7 +493,7 @@ async function bookClassWithin(ctx, session, data, { source = 'COUNTER' } = {}) 
   if (dailyRate == null) {
     throw invalid('Enter the daily rate for this booking', [{ path: 'dailyRate', message: 'Required' }]);
   }
-  const depositAmount = data.depositAmount ?? capacity.sample?.depositAmount;
+  const depositAmount = data.depositAmount ?? ctx.config.rules.defaultDepositAmount;
   const code = await nextCode(ctx, { prefix: ctx.config.rules.codePrefixes.booking, sequence: 'booking', year: today.slice(0, 4), session });
   const [created] = await ctx.models.Rental.create(
     [
@@ -1078,7 +1079,7 @@ function createRentals({ platformDb, bookingInvoices }) {
               ? { supplierCost: presentSupplierCost(vehicle.supplierCost) }
               : {}),
             dailyRate: vehicle.dailyRate ?? null,
-            depositAmount: vehicle.depositAmount,
+            depositAmount: ctx.config.rules.defaultDepositAmount,
             available: !reason,
             reason
           };
@@ -1105,7 +1106,7 @@ function createRentals({ platformDb, bookingInvoices }) {
             fleetCount: capacity.fleetCount,
             availableCount: capacity.availableCount,
             dailyRate: capacity.sample?.dailyRate ?? vehicle.dailyRate ?? null,
-            depositAmount: capacity.sample?.depositAmount ?? vehicle.depositAmount,
+            depositAmount: ctx.config.rules.defaultDepositAmount,
             available: capacity.availableCount > 0,
             reason: capacity.availableCount > 0 ? null : 'No units left for these dates'
           });
