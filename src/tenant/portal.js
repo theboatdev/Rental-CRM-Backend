@@ -108,7 +108,8 @@ function assertDocuments(ctx, renter) {
   if (issues.length) throw invalid('Some documents are missing', issues);
 }
 
-const presentGuestVehicle = (v, totalDays) => {
+/** `depositAmount` is the workspace default: deposits are set per booking, not per vehicle. */
+const presentGuestVehicle = (v, totalDays, depositAmount) => {
   const priced = v.dailyRate != null;
   return {
     id: String(v._id),
@@ -118,7 +119,7 @@ const presentGuestVehicle = (v, totalDays) => {
     transmission: v.transmission,
     fuelType: v.fuelType,
     ...(priced ? { dailyRate: v.dailyRate, totalAmount: v.dailyRate * totalDays } : {}),
-    depositAmount: v.depositAmount,
+    depositAmount,
     thumbnail: v.thumbnail ?? null
   };
 };
@@ -170,7 +171,7 @@ function createPortal({ platformDb }) {
         if (capacity.freePlates - 1 < capacity.classHolds) continue;
         free.push(vehicle);
       }
-      return { ...dates, totalDays, vehicles: free.map((v) => presentGuestVehicle(v, totalDays)) };
+      return { ...dates, totalDays, vehicles: free.map((v) => presentGuestVehicle(v, totalDays, ctx.config.rules.defaultDepositAmount)) };
     },
 
     /** Signs the upload of a document scan. Guests can upload documents and nothing else. */

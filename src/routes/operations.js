@@ -4,6 +4,7 @@ const { contextOf } = require('../tenant/context');
 const { createVehicles } = require('../tenant/vehicles');
 const { createRenters } = require('../tenant/renters');
 const { createSuppliers } = require('../tenant/suppliers');
+const { createSupplierPayments } = require('../tenant/supplierPayments');
 const { createRentals } = require('../tenant/rentals');
 const { createPayments } = require('../tenant/payments');
 const { createCosts } = require('../tenant/costs');
@@ -11,6 +12,7 @@ const { createDashboard } = require('../tenant/dashboard');
 const { createUploads, UPLOAD_PERMISSIONS } = require('../tenant/files');
 const { createReceipts } = require('../tenant/receipts');
 const { createBookingInvoices } = require('../tenant/bookingInvoice');
+const { createFinanceExport } = require('../tenant/financeExport');
 
 /** `requireModule` then `requirePermission`, so a disabled module is a 404 before permissions are checked. */
 const guard = (moduleKey, permission) => [requireModule(moduleKey), requirePermission(permission)];
@@ -23,11 +25,13 @@ function registerOperationRoutes(router, { platformDb, digests, integrations, ma
   const vehicles = createVehicles({ platformDb });
   const renters = createRenters({ platformDb });
   const suppliers = createSuppliers();
+  const supplierPayments = createSupplierPayments();
   const bookingInvoices = createBookingInvoices({ integrations, mailer, ...(loadLogo ? { loadLogo } : {}) });
   const rentals = createRentals({ platformDb, bookingInvoices });
   const payments = createPayments({ platformDb });
   const costs = createCosts({ platformDb });
   const dashboard = createDashboard();
+  const financeExport = createFinanceExport();
   const uploads = createUploads({ platformDb });
   const receipts = createReceipts(loadLogo ? { loadLogo } : {});
   const query = (req) => req.query;
@@ -36,6 +40,8 @@ function registerOperationRoutes(router, { platformDb, digests, integrations, ma
   router.post('/uploads', requireAnyPermission(...UPLOAD_PERMISSIONS), handle((req) => uploads.signUpload(contextOf(req), req.body), 201));
 
   router.get('/dashboard', guard('dashboard', 'dashboard:view'), handle((req) => dashboard.dashboard(contextOf(req), query(req))));
+  // The finance workbook (.xlsx) for ?from=YYYY-MM-DD&to=YYYY-MM-DD: summary, vehicle P&L and every money record.
+  router.get('/finance/export', requirePermission('financials:view'), handleFile((req) => financeExport.exportWorkbook(contextOf(req), query(req))));
 
   // Before /vehicles/:id, which would otherwise match it.
   router.get('/vehicles/availability', guard('rentals', 'rentals:create'), handle((req) => rentals.availability(contextOf(req), query(req))));
@@ -71,6 +77,14 @@ function registerOperationRoutes(router, { platformDb, digests, integrations, ma
   router.post('/suppliers', guard('suppliers', 'suppliers:create'), handle((req) => suppliers.createSupplier(contextOf(req), req.body), 201));
   router.patch('/suppliers/:id', guard('suppliers', 'suppliers:update'), handle((req) => suppliers.updateSupplier(contextOf(req), req.params.id, req.body)));
   router.post('/suppliers/:id/status', guard('suppliers', 'suppliers:update'), handle((req) => suppliers.setStatus(contextOf(req), req.params.id, req.body)));
+  // What the supplier is owed, what has been paid, and the payment history.
+  router.get('/suppliers/:id/payments', guard('suppliers', 'suppliers:read'), handle((req) => supplierPayments.account(contextOf(req), req.params.id)));
+  router.post('/suppliers/:id/payments', guard('suppliers', 'suppliers:pay'), handle((req) => supplierPayments.recordPayment(contextOf(req), req.params.id, req.body), 201));
+  router.post(
+    '/suppliers/:id/payments/:paymentId/void',
+    guard('suppliers', 'suppliers:pay'),
+    handle((req) => supplierPayments.voidPayment(contextOf(req), req.params.id, req.params.paymentId, req.body))
+  );
 
   router.get('/rentals', guard('rentals', 'rentals:read'), handle((req) => rentals.listRentals(contextOf(req), query(req))));
   router.get('/rentals/:id', guard('rentals', 'rentals:read'), handle((req) => rentals.getRental(contextOf(req), req.params.id)));

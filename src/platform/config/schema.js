@@ -267,7 +267,9 @@ const RulesSchema = z.strictObject({
     advance: codePrefix,
     renter: codePrefix,
     // Default so older published configs without a supplier prefix still validate.
-    supplier: codePrefix.default('SUP')
+    supplier: codePrefix.default('SUP'),
+    // Payments to suppliers, e.g. SPAY-2026-0007. Defaulted like `supplier`.
+    supplierPayment: codePrefix.default('SPAY')
   })
 });
 

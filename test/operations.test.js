@@ -79,7 +79,8 @@ async function addRenter(overrides = {}) {
 }
 
 async function book(vehicle, renter, overrides = {}, caller = staff) {
-  return caller('POST', '/rentals', { vehicleId: vehicle.id, renterId: renter.id, startDate: TODAY, endDate: addDays(TODAY, 3), ...overrides });
+  // The booking form always sends the deposit (vehicles no longer default it); these tests keep using the vehicle's figure.
+  return caller('POST', '/rentals', { vehicleId: vehicle.id, renterId: renter.id, startDate: TODAY, endDate: addDays(TODAY, 3), depositAmount: vehicle.depositAmount, ...overrides });
 }
 
 before(async () => {
@@ -1247,5 +1248,19 @@ describe('extra days with daily-rate-plus-late-fee pricing', () => {
     assert.equal(body.extraPeriods[0].dailyRate, 10000);
     assert.equal(body.extraPeriods[0].lateFee, 0);
     assert.equal(body.totalAmount, 50000);
+  });
+});
+
+describe('booking deposits', () => {
+  it('defaults a booking without a deposit to the workspace default, not the vehicle', async () => {
+    const vehicle = await addVehicle({ depositAmount: 1234 });
+    const renter = await addRenter();
+    const { status, body } = await staff('POST', '/rentals', { vehicleId: vehicle.id, renterId: renter.id, startDate: addDays(TODAY, 60), endDate: addDays(TODAY, 63) });
+    assert.equal(status, 201, JSON.stringify(body));
+    assert.equal(body.depositAmount, 25000); // rules.defaultDepositAmount of the Sri Lanka template
+    const typed = await book(vehicle, renter, { startDate: addDays(TODAY, 70), endDate: addDays(TODAY, 72), depositAmount: 5000 });
+    assert.equal(typed.body.depositAmount, 5000);
+    const availability = await staff('GET', `/vehicles/availability?startDate=${addDays(TODAY, 80)}&endDate=${addDays(TODAY, 82)}`);
+    assert.equal(availability.body.vehicles.find((v) => v.vehicle.id === vehicle.id).depositAmount, 25000);
   });
 });

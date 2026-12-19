@@ -40,7 +40,7 @@ How each app uses it:
 | `modules` | `{ enabled }` for each of `dashboard`, `vehicles`, `renters`, `rentals`, `calendar`, `payments`, `costs`, `fuelLogs`, `whatsappDigest`, `guestPortal`, plus per-module settings | See below |
 | `navigation` | Ordered `{ module, label }` for tab modules | Tabs of disabled modules are hidden, not removed |
 | `lists` | `documentTypes` (with `requiredFor: local/tourist`), `paymentMethods`, `costCategories`: each item is `{ key, label, active }` | See "List keys" |
-| `rules` | `defaultDepositAmount`, `minRentalDays`, `touristPermitDocumentKeys`, `codePrefixes` (`rental`, `booking`, `receipt`, `advance`, `renter`) | Prefixes produce codes like `RNT-2026-0042` |
+| `rules` | `defaultDepositAmount`, `minRentalDays`, `touristPermitDocumentKeys`, `codePrefixes` (`rental`, `booking`, `receipt`, `advance`, `renter`, `supplier`, `supplierPayment`) | Prefixes produce codes like `RNT-2026-0042` |
 | `fields` | `vehicles`, `renters`, `rentals`, `payments`, `costs`: each `{ builtIn, custom }` | Every field of each record type. Optional; filled in with defaults. See "Fields" |
 | `documents` | `returnReceipt` | The PDFs the tenant app issues. Optional; filled in with defaults. See "Documents" |
 | `limits` | `maxVehicles`, `maxUsers`, `storageGb` | Enforced by the API; usage is shown next to each limit |

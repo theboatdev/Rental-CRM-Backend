@@ -87,7 +87,7 @@
     "defaultDepositAmount": 250,
     "minRentalDays": 1,
     "touristPermitDocumentKeys": [],
-    "codePrefixes": { "rental": "RNT", "booking": "BK", "receipt": "RCPT", "advance": "ADV", "renter": "CU", "supplier": "SUP" }
+    "codePrefixes": { "rental": "RNT", "booking": "BK", "receipt": "RCPT", "advance": "ADV", "renter": "CU", "supplier": "SUP", "supplierPayment": "SPAY" }
   },
   "documents": { "returnReceipt": { "paperSize": "LETTER" } },
   "limits": { "maxVehicles": 25, "maxUsers": 5, "storageGb": 5 }
